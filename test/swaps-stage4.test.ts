@@ -191,14 +191,14 @@ describe('Stage 4 swap behaviour (tester)', () => {
     off(longSnapshot, 'requester', '2026-11-24');
     off(longSnapshot, 'requester', '2026-11-25');
     work(longSnapshot, 'cover', '2026-11-10', 'longDay', 'Long cover');
-    const longPlan = findSwaps(
+    const longResult = findSwaps(
       stage2Profile(ids, ['Night ward', 'Long cover']),
       longSnapshot,
       stage2Settings(),
       stage2Request('requester', ['2026-11-10']),
-    ).plans[0];
-    expect(longPlan?.toArrange).toEqual([{ date: '2026-11-10', activity: 'Long cover' }]);
-    expect(longPlan?.leaveRequests).toBeUndefined();
+    );
+    expect(longResult.plans).toHaveLength(0);
+    expect(longResult.ruledOut.some(item => item.reason === 'cover: no long days to pay back 1 long days')).toBe(true);
   });
 
   it('never moves training shifts in night packages', () => {

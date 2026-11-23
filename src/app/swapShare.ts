@@ -1,4 +1,4 @@
-import { optionNotes, ownLeaveText, SAME_DAY_EXPLANATION } from './swapResultsView';
+import { optionNotes, ownLeaveText, payBackSentences, SAME_DAY_EXPLANATION } from './swapResultsView';
 import type { ISODate } from '../engine/types';
 import type { DayJobSwapGroup } from './dayJobSwaps';
 import type { SwapPlan, SwapUnit } from '../engine/swaps';
@@ -165,11 +165,12 @@ function optionDates(plan: SwapPlan, requesterId: string, requestedYear: string,
   const work = units.length ? datesForDisplay(plan, requesterId, requestedYear) : '';
   // NWD alternatives keep their swap wording. Missed-training stays a plan note only (once), not on Other dates.
   const special = plan.chains.filter(chain => chain.sameDay).map(chain => `${formatShareDate(chain.links[0].gives.dates[0], requestedYear)}: ${SAME_DAY_EXPLANATION} (${chain.links[1].gives.activity}${chain.sameDay!.minimum > 0 ? `; ${chain.sameDay!.doctors} doctors at work (minimum ${chain.sameDay!.minimum})${chain.sameDay!.doctors < chain.sameDay!.minimum ? ', below minimum' : ''}` : ''})`);
+  const payBack = payBackSentences(plan, requesterId, _nameFor, date => formatShareDate(date, requestedYear));
   const reasons = planCheckReasons(plan, requesterId);
   const needsCheck = reasons.length > 0;
   return {
-    dates: `${partialCoverageTitle(plan, requesterId) ? `${partialCoverageTitle(plan, requesterId)}: ` : ''}${[...(work && work !== 'Dates to agree' ? [work] : []), ...special, ...(ownLeaveText(plan) ? [ownLeaveText(plan)!] : [])].join('; ') || special[0] || work || 'Dates to agree'}`,
-    sortDate: sortedDates([...dates, ...plan.chains.filter(chain => chain.sameDay).flatMap(chain => chain.links[0].gives.dates)])[0] ?? '9999-12-31',
+    dates: `${partialCoverageTitle(plan, requesterId) ? `${partialCoverageTitle(plan, requesterId)}: ` : ''}${[...(work && work !== 'Dates to agree' ? [work] : []), ...special, ...payBack, ...(ownLeaveText(plan) ? [ownLeaveText(plan)!] : [])].join('; ') || special[0] || work || 'Dates to agree'}`,
+    sortDate: sortedDates([...dates, ...plan.chains.filter(chain => chain.sameDay).flatMap(chain => chain.links[0].gives.dates), ...(plan.payBackShifts ?? []).map(move => move.date)])[0] ?? '9999-12-31',
     needsCheck,
     ...(needsCheck ? { checkLabel: shortCheckLabel(reasons) } : {}),
   };

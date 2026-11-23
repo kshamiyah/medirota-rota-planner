@@ -3,7 +3,7 @@ import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
 import { chainSentences, pastLeaveWarning } from '../src/app/swapsView';
-import { findSwaps } from '../src/engine/swaps';
+import { findSwaps, swapBalance } from '../src/engine/swaps';
 import { replaceWorkspace, getWorkspace, type Workspace } from '../src/app/store';
 import { normalisePlanner } from './scripts/generate-planner-baseline';
 import {
@@ -72,6 +72,17 @@ describe('Stage 3 swap page (tester)', () => {
           expect(sentences.some(s => s.includes(owner) || (link.staffId === 'anise' && s.includes('your')))).toBe(true);
           expect(sentences.some(s => s.includes(dateLabel.slice(8, 10)) || s.match(/\d{1,2} \w+/))).toBe(true);
         }
+      }
+    }
+  });
+
+  it('keeps long-day and night balances at zero for every complete Stage 3 option', () => {
+    const ws = buildStage3Workspace();
+    const result = findSwaps(ws.profile, ws.swapFinder!.snapshot, ws.swapFinder!.settings,
+      stage2Request('anise', [STAGE3_MONDAY], { today: '2026-10-01' }));
+    for (const plan of result.plans.filter(item => !item.remaining.length)) {
+      for (const balance of swapBalance(plan, 'anise').values()) {
+        expect(balance).toEqual({ longDays: 0, nights: 0 });
       }
     }
   });

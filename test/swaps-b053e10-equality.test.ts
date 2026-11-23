@@ -1,7 +1,4 @@
-/**
- * Unlimited findSwaps on every Stage 7 fixture must stay deep-equal to the
- * pre-speed-up engine at b053e10 (the only engine diff is skipFairness + scopeStaffIds).
- */
+/** Captured balance-aware results for every Stage 7 fixture; repeated searches must remain deterministic. */
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -17,8 +14,8 @@ function digest(value: unknown): string {
 
 const expected = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures/swaps-b053e10-digests.json'), 'utf8')) as Record<string, string>;
 
-describe('findSwaps unlimited output vs b053e10-era engine', () => {
-  it('keeps plans, order, ruled-out list and flags identical on every Stage 7 fixture', () => {
+describe('findSwaps unlimited output on Stage 7 fixtures', () => {
+  it('keeps plans, order, ruled-out list and flags identical to the captured balance-aware results', () => {
     const digests: Record<string, string> = {};
     for (const kind of stage7Cases) {
       const { ws, request } = stage7Fixture(kind);

@@ -132,7 +132,9 @@ export function swapLimitMessages(limits: ('chainSample' | 'planSample' | 'planC
 }
 
 export function planIdentity(plan: SwapPlan): string {
-  return plan.chains.map(chain => chain.links.map(link => `${link.staffId}:${link.gives.kind}:${link.gives.dates.join(',')}`).join('>')).sort().join('|');
+  const exchanges = plan.chains.map(chain => chain.links.map(link => `${link.staffId}:${link.gives.kind}:${link.gives.dates.join(',')}`).join('>')).sort().join('|');
+  const payBack = (plan.payBackShifts ?? []).map(move => `${move.fromStaffId}>${move.toStaffId}:${move.date}`).sort().join('|');
+  return payBack ? `${exchanges}::payback:${payBack}` : exchanges;
 }
 
 export function appendSwapPlans(existing: SwapPlan[], incoming: SwapPlan[], size?: 2 | 3 | 4, limit = 50): SwapPlan[] {
@@ -242,8 +244,10 @@ export function partialCoverageTitle(plan: SwapPlan, requesterId: string): strin
   return `Covers ${covered.map(date => formatDateLong(date).replace(/^(\w+) (\d+) (\w+)$/, '$1 $2')).join(' and ')}`;
 }
 
+/** Page order (owner, 21 November 2026): complete options before partial ones, and within each, options with no alerts first; otherwise the engine's ranking. */
 export function completePlansFirst<T extends SwapPlan>(plans: T[]): T[] {
-  return [...plans].sort((a, b) => Number(a.remaining.length > 0) - Number(b.remaining.length > 0));
+  const rank = (plan: SwapPlan) => Number(plan.remaining.length > 0) * 2 + Number(!planMatchesFilter(plan, 'noAlerts'));
+  return [...plans].sort((a, b) => rank(a) - rank(b));
 }
 
 export function staffingSummaryLine(leaveWarnings: { date: ISODate }[], existingShortages: { date: ISODate }[]): string | undefined {
@@ -338,14 +342,14 @@ export function swapPlanNotes(plan: SwapPlan, nameFor: (staffId: string) => stri
 /** Plain-words version of an engine ruled-out reason, shared by Find swaps and the chat add-on. */
 export function displayRuledOutReason(reason: string): string {
   if (reason === "A valid swap exists but wasn't shown because of the plan limit.") return "There's a swap with this person, but it didn't make the first page. Use Find 50 more to see it.";
-  const statusWords: Record<string, string> = { night: "They're on a night.", dayJob: "They're on a day job.", longDay: "They're on a long day.", partShift: "They're on a part shift.", 'not imported': "Their week isn't imported.", training: "They're on training.", leave: "They're on leave.", available: "They're marked as available.", notAvailable: "They're marked as not available.", blank: "Their week isn't imported." };
+  const statusWords: Record<string, string> = { night: "They're on a night.", dayJob: "They're on a day job.", longDay: "They're on a long day.", partShift: "They're on a part shift.", 'not imported': "Their week isn't imported.", training: "They're on training.", leave: "They're on leave.", available: "They're marked as available.", notAvailable: "They're marked as not available.", blank: "Not on the rota then." };
   let text = reason
     .replace('The doctor is not off (night).', "They're on a night.")
     .replace('The doctor is not off (dayJob).', "They're on a day job.")
     .replace('The doctor is not off (longDay).', "They're on a long day.")
     .replace('The doctor is not off (partShift).', "They're on a part shift.")
     .replace('The doctor is not off (not imported).', "Their week isn't imported.")
-    .replace('Not on the rota on these dates', "Their week isn't imported")
+    .replace('Not on the rota on these dates', 'Not on the rota then')
     .replace('Marked available rather than off', 'Marked as available')
     .replace('Working ', 'On ')
     .replace(/\bdayJob\b/g, 'day job');

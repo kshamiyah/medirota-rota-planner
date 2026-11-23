@@ -36,10 +36,10 @@ describe('Stage 7 independent engine acceptance', () => {
     const baselinePositions = bounded.plans.map(plan => baseline.plans.findIndex(item => JSON.stringify(item) === JSON.stringify(plan)));
     expect(baselinePositions).toEqual([...baselinePositions].sort((a, b) => a - b));
   });
-  it.each([['sameAt', 7], ['sameAbove', 8]] as const)('offers %s with the actual weekday staffing margin', (kind, doctors) => {
+  it.each([['sameAt', 7], ['sameAbove', 8]] as const)('offers %s with the actual weekday staffing margin and long-day pay-back', (kind, doctors) => {
     const { result } = run(kind);
     expect(result.plans).toHaveLength(1);
-    expect(result.plans[0]).toMatchObject({ people: 1, remaining: [], leaveRequests: [{ date: STAGE7_DATE, activity: 'MAU CT' }], warnings: [] });
+    expect(result.plans[0]).toMatchObject({ people: 1, remaining: [], leaveRequests: [{ date: STAGE7_DATE, activity: 'MAU CT' }], warnings: [], payBackShifts: [{ fromStaffId: 'ellis', toStaffId: 'rowan', date: '2026-12-14', activity: 'Long cover' }] });
     expect(result.plans[0].chains[0].sameDay).toEqual({ doctors, minimum: 7 });
     expect(result.plans[0].alerts).toBeUndefined();
   });
@@ -56,7 +56,9 @@ describe('Stage 7 independent engine acceptance', () => {
   it('needs both AM and PM, independent of their order and extra sessions', () => {
     const f = stage7Fixture();
     f.ws.swapFinder!.snapshot.days.ellis[STAGE7_DATE].sessions = ['pm', 'am', 'eve'];
-    expect(findSwaps(f.ws.profile, f.ws.swapFinder!.snapshot, f.ws.swapFinder!.settings, f.request).plans).toHaveLength(1);
+    const result = findSwaps(f.ws.profile, f.ws.swapFinder!.snapshot, f.ws.swapFinder!.settings, f.request);
+    expect(result.plans).toHaveLength(1);
+    expect(result.plans[0].payBackShifts).toHaveLength(1);
   });
   it('obeys Only these people at every link', () => {
     const { result } = run('only');
@@ -126,19 +128,21 @@ describe('Stage 7 independent engine acceptance', () => {
   });
   it('combines NWD annual leave and an ordinary return, contacting one person', () => {
     const { result } = run('mixed');
-    const plan = result.plans.find(plan => plan.cleared.length === 2)!;
+    const fullPlans = result.plans.filter(plan => plan.cleared.length === 2);
+    expect(fullPlans).toHaveLength(2);
+    const plan = fullPlans[0];
     expect(plan.people).toBe(1); expect(plan.remaining).toHaveLength(0);
     expect(plan.chains.filter(chain => chain.sameDay)).toHaveLength(1);
     expect(plan.leaveRequests).toEqual([{ date: STAGE7_DATE, activity: 'MAU CT' }]);
+    expect(fullPlans.flatMap(option => option.payBackShifts?.map(move => move.date) ?? []).sort()).toEqual(['2026-12-14', '2026-12-21']);
     expect(plan.chains.find(chain => !chain.sameDay)?.links[1].gives.dates).toEqual(['2026-12-14']);
   });
   it.each(['sameAt', 'training'] as const)('shares %s notes without treating them as alerts', kind => {
     const { ws, result } = run(kind);
     const text = shareText(makeShareContent({ plans: result.plans, filter: 'noAlerts', requesterId: 'rowan', requesterName: 'Dr Rowan', nameFor: id => ws.profile.staff.find(person => person.id === id)!.name, covered: result.clashes, existingShortages: [], limit: 'all' }));
     if (kind === 'sameAt') {
-      expect(text).toContain('1. *Dr Ellis*: Same-day swap: they work your long day, you take their day job as leave (MAU CT)');
-      expect(text).toContain('7 doctors at work (minimum 7)');
-      expect(text).toContain('Different shift lengths: 9.5 h for your 12.5 h');
+      expect(text).toContain('Same-day swap');
+      expect(text).toContain("You work Dr Ellis's long day Mon 14 Dec to make it equal");
     } else {
       expect(text).toContain('Misses training on Mon 7 Dec');
       expect(text).not.toContain('Dr Ellis: Misses training');

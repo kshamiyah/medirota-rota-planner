@@ -31,6 +31,7 @@ export function stage7Fixture(kind: Stage7Case = 'sameAt') {
   const request: SwapRequest = { staffId: 'rowan', leaveDates: [date], leaveType: 'annual', today: '2026-11-08' };
   const count = kind === 'sameAbove' ? 9 : kind === 'sameBelow' ? 7 : 8;
   ids.slice(0, count).forEach(id => put(id, date, id === 'rowan' ? 'longDay' : 'dayJob'));
+  put('ellis', STAGE7_RETURN, 'longDay'); put('rowan', STAGE7_RETURN, 'zero');
   if (kind === 'bankHoliday') settings.bankHolidays = [date];
   if (kind === 'only') { request.askMode = 'only'; request.askStaffIds = ['ellis']; }
   if (kind === 'excluded') settings.excluded.push({ staffId: 'ellis' });
@@ -55,11 +56,13 @@ export function stage7Fixture(kind: Stage7Case = 'sameAt') {
   }
   if (kind === 'ranking') {
     settings.excluded = settings.excluded.filter(item => !['hart', 'moss'].includes(item.staffId));
+    put('hart', STAGE7_RETURN, 'longDay');
     put('moss', date, 'zero'); put('moss', STAGE7_RETURN, 'longDay');
   }
   if (kind === 'mixed') {
     put('rowan', addDays(date, 1), 'longDay'); put('ellis', addDays(date, 1), 'zero');
     put('ellis', STAGE7_RETURN, 'longDay'); put('rowan', STAGE7_RETURN, 'zero');
+    put('ellis', '2026-12-21', 'longDay'); put('rowan', '2026-12-21', 'zero');
     request.leaveDates.push(addDays(date, 1));
   }
   if (kind === 'paging') {

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { addDays } from '../src/engine/calendar';
 import { findSwaps, type RotaSnapshot } from '../src/engine/swaps';
 import { blankSnapshot, off, stage2Profile, stage2Request, stage2Settings, work } from './swaps-stage2-helpers';
+import { requesterMoves } from '../src/app/swapResultsView';
 
 function block(snapshot: RotaSnapshot, staffId: string, start: string) {
   work(snapshot, staffId, start, 'night', 'Night ward');
@@ -32,16 +33,17 @@ describe('Stage 4 swap rules', () => {
 
   it('passes a long day on a night date but records it as still to arrange', () => {
     const fixture = nightDateFixture('longDay');
-    const plan = findSwaps(fixture.profile, fixture.snapshot, stage2Settings(), fixture.request).plans[0];
-    expect(plan?.movedShifts).toContainEqual({ fromStaffId: 'cover', toStaffId: 'requester', date: '2026-11-10', activity: 'Long cover', kind: 'longDay' });
-    expect(plan?.toArrange).toEqual([{ date: '2026-11-10', activity: 'Long cover' }]);
-    expect(plan?.leaveRequests).toBeUndefined();
+    const result = findSwaps(fixture.profile, fixture.snapshot, stage2Settings(), fixture.request);
+    expect(result.plans).toHaveLength(0);
+    expect(result.ruledOut.some(item => item.reason.includes('no long days to pay back 1 long days'))).toBe(true);
   });
 
-  it('never passes a night-date shift to the requester on a cannot-work date', () => {
+  it('passes a day job on a night date to the requester as leave when they cannot work', () => {
     const fixture = nightDateFixture('dayJob');
     fixture.request.cantWorkDates = ['2026-11-10'];
-    expect(findSwaps(fixture.profile, fixture.snapshot, stage2Settings(), fixture.request).plans).toEqual([]);
+    const plan = findSwaps(fixture.profile, fixture.snapshot, stage2Settings(), fixture.request).plans[0];
+    expect(plan?.leaveRequests).toEqual([{ date: '2026-11-10', activity: 'Float clinic' }]);
+    expect(requesterMoves(plan!, fixture.request.staffId).take.find(move => move.dates[0] === '2026-11-10')?.asLeave).toBe(true);
   });
 
   it('marks a Saturday and Sunday exchanged for another weekend as whole weekend', () => {
@@ -140,11 +142,15 @@ describe('Stage 4 swap rules', () => {
     snapshot.days.training['2026-11-10'] = { status: 'training', activity: 'Teaching' };
     off(snapshot, 'excluded', '2026-11-10');
     const result = findSwaps(stage2Profile(ids, ['Long cover', 'Clinic']), snapshot, stage2Settings({ excluded: [{ staffId: 'excluded' }] }), stage2Request('requester', ['2026-11-10']));
-    expect(result.ruledOut.find(row => row.staffId === 'blank')).toMatchObject({ group: 'notOnRota', reason: 'Not on the rota on these dates' });
+    expect(result.ruledOut.find(row => row.staffId === 'blank')).toMatchObject({ group: 'notOnRota', reason: 'Not on the rota then' });
     expect(result.ruledOut.find(row => row.staffId === 'working')).toMatchObject({ group: 'working', reason: "Leave on their Clinic day would leave 1 of 7 working, so it's likely to be refused" });
     expect(result.ruledOut.find(row => row.staffId === 'leave')).toMatchObject({ group: 'leave', reason: 'On leave on 2026-11-10' });
     expect(result.ruledOut.find(row => row.staffId === 'training')).toMatchObject({ group: 'other', reason: 'No compatible return shifts complete a valid chain.' });
     expect(result.ruledOut.find(row => row.staffId === 'excluded')).toMatchObject({ group: 'excluded' });
+
+    delete snapshot.days.blank['2026-11-10'];
+    const missing = findSwaps(stage2Profile(ids, ['Long cover', 'Clinic']), snapshot, stage2Settings(), stage2Request('requester', ['2026-11-10']));
+    expect(missing.ruledOut.find(row => row.staffId === 'blank')).toMatchObject({ group: 'notOnRota', reason: "Their week isn't imported" });
   });
 
   it('suggests one normal day of annual leave when it clears requester 72-hour alerts', () => {

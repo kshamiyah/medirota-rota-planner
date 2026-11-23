@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { addDays } from '../src/engine/calendar';
-import { findSwaps, type RotaSnapshot, type SwapSettings } from '../src/engine/swaps';
+import { findSwaps, nightPackageForChains, type RotaSnapshot, type SwapSettings } from '../src/engine/swaps';
 import { blankSnapshot, off, stage2Profile, stage2Request, stage2Settings, work } from './swaps-stage2-helpers';
 
 const activities = ['Night cover', 'Float', 'Long cover'];
@@ -48,7 +48,15 @@ describe('night block packages', () => {
     const fixture = baseDirect();
     work(fixture.snapshot, 'b', '2026-11-09', 'longDay', 'Long cover');
     off(fixture.snapshot, 'a', '2026-11-09');
-    expect(plans(fixture)[0]?.movedShifts).toContainEqual({ fromStaffId: 'b', toStaffId: 'a', date: '2026-11-09', activity: 'Long cover', kind: 'longDay' });
+    const result = findSwaps(fixture.profile, fixture.snapshot, fixture.settings, fixture.request);
+    expect(result.plans).toHaveLength(0);
+    expect(result.ruledOut.some(item => item.reason.includes('no long days to pay back 1 long days'))).toBe(true);
+    const chain = { payDifferent: false, links: [
+      { staffId: 'a', gives: { staffId: 'a', kind: 'nightBlock' as const, activity: 'Night cover', dates: ['2026-11-10', '2026-11-11'], dayType: 'weekday' as const, hours: 25 } },
+      { staffId: 'b', gives: { staffId: 'b', kind: 'nightBlock' as const, activity: 'Night cover', dates: ['2026-11-24', '2026-11-25'], dayType: 'weekday' as const, hours: 25 } },
+    ] };
+    expect(nightPackageForChains([chain], fixture.snapshot, fixture.settings, fixture.request, fixture.profile).movedShifts)
+      .toContainEqual({ fromStaffId: 'b', toStaffId: 'a', date: '2026-11-09', activity: 'Long cover', kind: 'longDay' });
   });
 
   it('rejects an unpassable mandatory shift but alerts for a recommended one', () => {

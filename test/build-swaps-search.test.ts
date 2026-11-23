@@ -365,7 +365,7 @@ describe('findSwaps', () => {
     const result = findSwaps(p, s, settings({ regularDaysOff: { regular: [weekday(MONDAY)] }, excluded: [{ staffId: 'excluded' }] }), request());
     expect(result.plans).toEqual([]);
     expect(result.ruledOut.map(row => row.staffId).sort()).toEqual(ids.slice(1).sort());
-    expect(result.ruledOut.find(row => row.staffId === 'blank')).toMatchObject({ group: 'notOnRota', reason: 'Not on the rota on these dates' });
+    expect(result.ruledOut.find(row => row.staffId === 'blank')).toMatchObject({ group: 'notOnRota', reason: 'Not on the rota then' });
     expect(result.ruledOut.find(row => row.staffId === 'regular')?.reason).toMatch(/regular day off/i);
     expect(result.ruledOut.find(row => row.staffId === 'excluded')?.reason).toMatch(/excluded/i);
   });
@@ -637,7 +637,7 @@ describe('findSwaps', () => {
     expect(result.plans[0].alerts).toBeUndefined();
   });
 
-  it('ignores a newly broken weekend-frequency rule', () => {
+  it('alerts for a newly broken hard weekend-frequency rule', () => {
     const p = profile(['req', 'cover'], ['Long'], [{
       id: 'weekends', name: '', type: 'weekendFrequency', hard: true, maxWeekends: 1, inWeekends: 2,
     }]);
@@ -647,7 +647,7 @@ describe('findSwaps', () => {
     work(s, 'cover', '2026-11-17', 'longDay', 'Long'); off(s, 'req', '2026-11-17');
     const result = findSwaps(p, s, settings({ maxChain: 2 }), request('req', ['2026-11-14']));
     expect(result.plans).toHaveLength(1);
-    expect(result.plans[0].alerts).toBeUndefined();
+    expect(result.plans[0].alerts).toEqual(expect.arrayContaining([expect.objectContaining({ staffId: 'cover', message: expect.stringContaining('weekends') })]));
   });
 
   it('alerts for days, nights and long days in a row', () => {

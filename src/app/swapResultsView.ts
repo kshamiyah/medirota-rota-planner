@@ -4,7 +4,7 @@ import type { ISODate, Profile, Staff } from '../engine/types';
 import { rotaShortCode } from './components/SwapDateCalendar';
 import { appendSwapPlans, chainSentences, completePlansFirst, partialCoverageTitle, planChainSize, planIdentity, planMatchesFilter, planMatchesHides, type SwapPlanFilter, type SwapResultHides } from './swapsView';
 
-export const SAME_DAY_EXPLANATION = 'Same-day swap: they work your long day, you take their day job as leave';
+export const SAME_DAY_EXPLANATION = 'Same-day swap: they work your long day, leaving one day job without a doctor; it needs leave from someone, or the coordinator to release it';
 export const PAY_EXPLANATION = 'Weekday and weekend shifts exchanged: check any effect on pay';
 export const shortDate = (date: ISODate): string => new Date(`${date}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }).replace(',', '');
 export function naturalJoin(values: string[]): string { return values.length < 3 ? values.join(' and ') : `${values.slice(0, -1).join(', ')} and ${values.at(-1)}`; }
@@ -13,7 +13,7 @@ export function resultDateLabel(dates: ISODate[]): string {
   return naturalJoin(sorted.map((date, index) => index < sorted.length - 1 && date.slice(0, 7) === sorted.at(-1)!.slice(0, 7) ? shortDate(date).replace(/ \w+$/, '') : shortDate(date)));
 }
 export function optionContacts(plan: SwapPlan, requesterId: string): string[] {
-  return [...new Set([...plan.chains.flatMap(chain => chain.links.map(link => link.staffId)), ...(plan.movedShifts?.flatMap(move => [move.fromStaffId, move.toStaffId]) ?? [])])].filter(id => id !== requesterId);
+  return [...new Set([...plan.chains.flatMap(chain => chain.links.map(link => link.staffId)), ...(plan.movedShifts?.flatMap(move => [move.fromStaffId, move.toStaffId]) ?? []), ...(plan.payBackShifts?.flatMap(move => [move.fromStaffId, move.toStaffId]) ?? [])])].filter(id => id !== requesterId);
 }
 export function optionKind(plan: SwapPlan): string {
   return plan.chains.some(chain => chain.sameDay) ? 'Same-day swap' : planChainSize(plan) === 2 ? 'Straight swap' : planChainSize(plan) === 3 ? 'Three-way' : 'Four-way';
@@ -48,11 +48,28 @@ export function differentShiftLengths(plan: SwapPlan, requesterId: string): stri
   return withinChain.length ? `Different shift lengths: ${[...new Set(withinChain)].join('; ')}` : undefined;
 }
 export function optionSummary(plan: SwapPlan, requesterId: string): string {
-  const dates = [...new Set(plan.cleared.flatMap(unit => unit.dates))];
+  const dates = [...new Set((plan.cleared ?? []).flatMap(unit => unit.dates))];
   // Design B list rows use "Fri only", not the longer "Covers Fri only" title used elsewhere.
   const partial = partialCoverageTitle(plan, requesterId);
   const coverage = partial ? partial.replace(/^Covers /, '') : dates.length === 2 ? 'both days' : dates.length > 2 ? `all ${dates.length} days` : 'the day';
-  return [optionKind(plan), coverage, ...(plan.chains.some(chain => chain.sameDay) ? ['day job as leave'] : []), ...(differentShiftLengths(plan, requesterId) ? ['different shift lengths'] : []), ownLeaveText(plan)].filter(Boolean).join(' · ');
+  return [optionKind(plan), coverage, ...(plan.chains.some(chain => chain.sameDay) ? ['day job as leave'] : []), ...(differentShiftLengths(plan, requesterId) ? ['different shift lengths'] : []), ...(plan.payBackShifts?.length ? ['includes long-day pay-back'] : []), ownLeaveText(plan)].filter(Boolean).join(' · ');
+}
+
+/** Shared pay-back wording for the page, share text and private chat add-on. */
+export function payBackSentences(plan: SwapPlan, requesterId: string, nameFor: (id: string) => string, dateFor: (date: ISODate) => string = shortDate): string[] {
+  const groups = new Map<string, { from: string; to: string; dates: ISODate[] }>();
+  for (const move of plan.payBackShifts ?? []) {
+    const key = `${move.fromStaffId}|${move.toStaffId}`;
+    const group = groups.get(key) ?? { from: move.fromStaffId, to: move.toStaffId, dates: [] };
+    group.dates.push(move.date);
+    groups.set(key, group);
+  }
+  return [...groups.values()].map(group => {
+    const worker = group.to === requesterId ? 'You' : nameFor(group.to);
+    const owner = group.from === requesterId ? 'your' : `${nameFor(group.from)}'s`;
+    const dates = naturalJoin([...new Set(group.dates)].sort().map(dateFor));
+    return `${worker} work${worker === 'You' ? '' : 's'} ${owner} long ${group.dates.length === 1 ? 'day' : 'days'} ${dates} to make it equal`;
+  });
 }
 export interface OptionRow { plan: SwapPlan; number: number; identity: string; section?: 'Your chosen people' | 'Everyone else' }
 export function optionRows(plans: SwapPlan[], filter: SwapPlanFilter = 'all', hides: SwapResultHides = {}, hasChosenPeople = false, askMode?: 'everyone' | 'only' | 'prefer'): OptionRow[] {
@@ -92,7 +109,18 @@ export function requesterMoves(plan: SwapPlan, requesterId: string, profile?: Pr
       const shift = actual.profile.shiftTypes.find(item => item.id === assignment?.shiftTypeId);
       if (shift) hours = shiftHours(shift);
     }
-    (move.fromStaffId === requesterId ? give : take).push({ dates: [move.date], activity: move.activity, kind: move.kind === 'dayJob' ? 'dayShift' : 'longDay', hours });
+    const asLeave = move.toStaffId === requesterId && (plan.leaveRequests ?? []).some(item => item.date === move.date);
+    (move.fromStaffId === requesterId ? give : take).push({ dates: [move.date], activity: move.activity, kind: move.kind === 'dayJob' ? 'dayShift' : 'longDay', hours, ...(asLeave ? { asLeave: true } : {}) });
+  }
+  for (const move of plan.payBackShifts ?? []) if (move.fromStaffId === requesterId || move.toStaffId === requesterId) {
+    let hours = 0;
+    if (profile && snapshot) {
+      const actual = snapshotAssignments(profile, snapshot, [move.date]);
+      const assignment = actual.assignments.find(item => item.staffId === move.fromStaffId && item.date === move.date);
+      const shift = actual.profile.shiftTypes.find(item => item.id === assignment?.shiftTypeId);
+      if (shift) hours = shiftHours(shift);
+    }
+    (move.fromStaffId === requesterId ? give : take).push({ dates: [move.date], activity: move.activity, kind: 'longDay', hours });
   }
   return { give, take };
 }
@@ -112,11 +140,12 @@ export function copySwapMessage(plan: SwapPlan, staff: Staff[], requesterId: str
   })).join(' ');
   // Package moves are already included in the requester description for direct options.
   if (!direct) body += (plan.movedShifts ?? []).map(move => ` ${move.fromStaffId === requesterId ? 'I' : name(move.fromStaffId)} would also give ${move.activity} on ${shortDate(move.date)} to ${move.toStaffId === requesterId ? 'me' : name(move.toStaffId)}.`).join('');
+  body += payBackSentences(plan, requesterId, name).map(sentence => ` ${sentence}.`).join('');
   if (plan.usesOwnLeave?.length) body += ` I'd cancel my leave on ${naturalJoin(plan.usesOwnLeave.map(shortDate))} in MediRota.`;
   return `Hi ${names}, would you swap with me? ${body} (Found with Rota Planner; I'll check and book it in MediRota.)`;
 }
 export interface StaffingLine { date: ISODate; doctors: number; minimum: number; below: boolean }
-/** Mirrors countWithChains and minimumFor. Night-package moves do not change the daytime headcount. */
+/** Mirrors countWithChains, night-package / pay-back moves and minimumFor. A day job passed to the requester as leave lowers that day's count. */
 export function optionStaffing(plan: SwapPlan, snapshot: RotaSnapshot, settings: SwapSettings, requesterId: string, leaveDates: ISODate[]): StaffingLine[] {
   const counts = new Map<ISODate, Set<string>>();
   for (const [id, days] of Object.entries(snapshot.days)) for (const [date, day] of Object.entries(days)) {
@@ -127,7 +156,21 @@ export function optionStaffing(plan: SwapPlan, snapshot: RotaSnapshot, settings:
   const moves = plan.chains.flatMap(chain => chain.links.flatMap((link, index) => link.gives.kind === 'nightBlock' ? [] : link.gives.dates.map(date => ({ date, from: link.staffId, to: chain.links[(index + 1) % chain.links.length].staffId, asLeave: !!chain.sameDay && index === 1 }))));
   for (const move of moves) counts.get(move.date)?.delete(move.from);
   for (const move of moves) if (!move.asLeave) { const people = counts.get(move.date) ?? new Set<string>(); people.add(move.to); counts.set(move.date, people); }
-  const dates = [...new Set([...leaveDates, ...plan.chains.flatMap(chain => chain.links.flatMap(link => link.gives.dates)), ...(plan.movedShifts?.map(move => move.date) ?? [])])].sort();
+  const leaveRequestDates = new Set((plan.leaveRequests ?? []).map(item => item.date));
+  for (const move of [...(plan.movedShifts ?? []), ...(plan.payBackShifts ?? []).map(item => ({ ...item, kind: 'longDay' as const }))]) {
+    // Night-package long days and day jobs change the daytime headcount; a leave request has no replacement.
+    counts.get(move.date)?.delete(move.fromStaffId);
+    if (move.toStaffId === requesterId && leaveRequestDates.has(move.date)) continue;
+    const people = counts.get(move.date) ?? new Set<string>();
+    people.add(move.toStaffId);
+    counts.set(move.date, people);
+  }
+  const dates = [...new Set([
+    ...leaveDates,
+    ...plan.chains.flatMap(chain => chain.links.flatMap(link => link.gives.dates)),
+    ...(plan.movedShifts?.map(move => move.date) ?? []),
+    ...(plan.payBackShifts?.map(move => move.date) ?? []),
+  ])].sort();
   return dates.flatMap(date => {
     if (!snapshot.importedAt[addDays(date, -weekday(date))]) return [];
     const minimum = settings.bankHolidays.includes(date) ? settings.minDoctorsBankHoliday : settings.minDoctors[weekday(date)] ?? 0;
@@ -160,6 +203,7 @@ export function optionNotes(plan: SwapPlan, requesterId: string, nameFor: (id: s
     }),
     ...(differentShiftLengths(plan, requesterId) ? [differentShiftLengths(plan, requesterId)!] : []),
     ...(plan.chains.some(chain => chain.payDifferent) ? [PAY_EXPLANATION] : []),
+    ...payBackSentences(plan, requesterId, nameFor, dateFor),
     ...(plan.missedTraining ?? []).map(item => `${plan.people > 1 ? `${nameFor(item.staffId)}: ` : ''}Misses training on ${dateFor(item.date)}`),
     ...(ownLeaveText(plan) ? [ownLeaveText(plan)!] : []),
   ];

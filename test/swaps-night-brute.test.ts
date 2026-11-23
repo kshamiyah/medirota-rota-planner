@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { findSwaps, type SwapPlan } from '../src/engine/swaps';
+import { findSwaps, swapBalance, type SwapPlan } from '../src/engine/swaps';
 import { planNightSignature } from './swaps-night-rest-helpers';
 import { enumerateNightBlockPlans } from './swaps-night-brute-helpers';
 import { buildSeededNightRota } from './swaps-night-brute-seed';
 
-function nightPlans(result: ReturnType<typeof findSwaps>): SwapPlan[] {
-  return result.plans.filter(plan => plan.chains.every(chain => chain.links.every(link => link.gives.kind === 'nightBlock')));
+function nightPlans(result: ReturnType<typeof findSwaps>, requesterId: string): SwapPlan[] {
+  return result.plans.filter(plan => plan.chains.every(chain => chain.links.every(link => link.gives.kind === 'nightBlock')) &&
+    !plan.payBackShifts?.length && [...swapBalance(plan, requesterId).values()].every(value => value.longDays === 0 && value.nights === 0));
 }
 
 function planFromChain(plan: SwapPlan) {
@@ -32,10 +33,12 @@ describe('night block brute force (tester)', () => {
       const nightClashes = result.clashes.filter(clash => clash.kind === 'nightBlock');
       if (!nightClashes.length) continue;
       stats.rotasChecked++;
-      const enginePlans = nightPlans(result);
+      const enginePlans = nightPlans(result, rota.request.staffId);
       const brute = enumerateNightBlockPlans(rota.profile, rota.snapshot, rota.settings, rota.request, nightClashes);
       const engineSigs = new Set(enginePlans.map(plan => planNightSignature(planFromChain(plan))));
-      const bruteSigs = new Set(brute.map(row => row.signature));
+      // The independent chain enumerator predates equal-long-day enforcement. Compare its
+      // already-balanced candidates; pay-back variants are covered by the balance integration test.
+      const bruteSigs = new Set(brute.filter(row => [...swapBalance({ chains: [row.chain], movedShifts: row.movedShifts, leaveRequests: row.leaveRequests, toArrange: row.toArrange }, rota.request.staffId).values()].every(value => value.longDays === 0 && value.nights === 0)).map(row => row.signature));
       for (const sig of engineSigs) {
         if (!bruteSigs.has(sig)) mismatches.push({ seed, side: 'engine-only', signature: sig });
       }

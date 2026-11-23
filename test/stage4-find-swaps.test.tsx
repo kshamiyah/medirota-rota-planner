@@ -74,7 +74,7 @@ describe('Stage 4 own leave pay-back', () => {
     expect(plan.movedShifts).toContainEqual({ fromStaffId: 'ellis', toStaffId: 'rowan', date: '2026-12-17', activity: 'Cedar clinic', kind: 'dayJob' });
     expect(plan.usesOwnLeave).toEqual(['2026-12-17']);
     expect(requesterMoves(plan, 'rowan', ws.profile, ws.swapFinder!.snapshot).take).toContainEqual({ dates: ['2026-12-17'], activity: 'Cedar clinic', kind: 'dayShift', hours: 9.5 });
-    expect(search(ws, { payBackOnOwnLeave: true, cantWorkDates: ['2026-12-17'] }).plans).toEqual([]);
+    expect(search(ws, { payBackOnOwnLeave: true, cantWorkDates: ['2026-12-17'] }).plans[0]?.leaveRequests).toContainEqual({ date: '2026-12-17', activity: 'Cedar clinic' });
   });
   it('does not add a flag to plans that do not receive work on leave', () => {
     const { result } = fixture();
@@ -162,7 +162,7 @@ describe('Stage 4 list and detail', () => {
     const { ws, result } = fixture(), plan = result.plans.find(item => optionKind(item) === kind)!;
     const moves = requesterMoves(plan, 'rowan'), weeks = requesterCalendar(plan, ws.swapFinder!.snapshot, 'rowan', LEAVE);
     expect(moves.give).toEqual(plan.chains.map(chain => ({ ...chain.links.find(link => link.staffId === 'rowan')!.gives })));
-    expect(moves.take.map(move => move.dates)).toEqual(plan.chains.map(chain => chain.links.at(-1)!.gives.dates));
+    expect(moves.take.map(move => move.dates)).toEqual([...plan.chains.map(chain => chain.links.at(-1)!.gives.dates), ...(plan.payBackShifts ?? []).filter(move => move.toStaffId === 'rowan').map(move => [move.date])]);
     const html = detail(plan);
     expect(html).toContain('You give'); expect(html).toContain('You take'); expect(html).toContain("Show everyone&#x27;s changes");
     expect(html).toContain('Struck through: shifts you give away. Outlined: shifts you take on.');

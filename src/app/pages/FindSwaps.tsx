@@ -17,7 +17,7 @@ import { dayJobSwapText, findDayJobSwapOptions, type DayJobSwapResult } from '..
 import { buildSwapRequest } from '../swapRequest';
 import { advanceSwapWizard, initialSwapRequesterId, isColleagueSwapRequester, leaveNeedsNoSwap, leaveStep5SkipStartsSearch, showSwapSearchFormCard, swapWizardTitles } from '../swapWizard';
 
-import { copySwapMessage, differentShiftLengths, moveLabel, moreOptionSizes, optionBadge, optionChainSentences, optionContacts, optionKind, optionRows, optionStaffing, optionSummary, ownLeaveText, PAY_EXPLANATION, requesterCalendar, requesterMoves, resultDateLabel, resultLimitsLine, resultWithAppendedPlans, SAME_DAY_EXPLANATION, selectedOption, shortDate, staffingLine, type OptionRow } from '../swapResultsView';
+import { copySwapMessage, differentShiftLengths, moveLabel, moreOptionSizes, optionBadge, optionChainSentences, optionContacts, optionKind, optionRows, optionStaffing, optionSummary, ownLeaveText, payBackSentences, PAY_EXPLANATION, requesterCalendar, requesterMoves, resultDateLabel, resultLimitsLine, resultWithAppendedPlans, SAME_DAY_EXPLANATION, selectedOption, shortDate, staffingLine, type OptionRow } from '../swapResultsView';
 
 const SWAP_SEARCH_LIMIT_MS = 60_000;
 
@@ -109,6 +109,7 @@ export function SwapOptionDetail({ plan, index, staff, requesterId, snapshot, se
     {ownLeaveText(plan) && <p className="swap-own-leave">{ownLeaveText(plan)}</p>}
     <div className="swap-exchange">{(['give', 'take'] as const).map(side => <section key={side}><h3>You {side}</h3>{moves[side].map((move, i) => <p key={i}>{moveLabel(move)}</p>)}</section>)}</div>
     {plan.chains.some(chain => chain.sameDay) && <p>{SAME_DAY_EXPLANATION}.</p>}
+    {!!plan.payBackShifts?.length && <section><h3>Long-day pay-back</h3>{payBackSentences(plan, requesterId, name).map((line, i) => <p key={i}>{line}.</p>)}</section>}
     {planChainSize(plan) > 2 && <div className="swap-chain">{optionChainSentences(plan, staff, requesterId).map((line, i) => <p key={i}>{line}</p>)}</div>}
     <section className="swap-mini-calendar"><h3>Your rota after the swap</h3><div className="swap-mini-grid"><span />{WEEKDAY_NAMES.map(day => <span className="swap-mini-weekday" key={day}>{day.slice(0, 3)}</span>)}{weeks.map(week => <Fragment key={week.start}><span className="swap-mini-week">w/c {shortDate(week.start).replace(/^\w+ /, '')}</span>{week.days.map(day => <div className="swap-mini-day" key={day.date} data-rota-date={day.date} title={shortDate(day.date)}><small>{Number(day.date.slice(8))}</small><div>{day.given.map((code, i) => <s key={`g-${i}`}>{code}</s>)}{day.taken.map((code, i) => <span className="swap-mini-taken" key={`t-${i}`}>{code}</span>)}{day.leave ? <span className="swap-mini-leave">AL</span> : day.code || (!day.given.length && !day.taken.length ? '·' : '')}</div></div>)}</Fragment>)}</div><p className="small muted">Struck through: shifts you give away. Outlined: shifts you take on.</p></section>
     {staffing.length > 0 && <section className="swap-detail-section"><h3>Staffing</h3>{staffing.map(line => <p className={line.below ? 'swap-staffing-below' : ''} key={line.date}>{staffingLine(line)}</p>)}</section>}
@@ -231,8 +232,10 @@ export function Results({ result, staff, requesterId, snapshot, settings, profil
   const selected = selectedOption(rows, selection);
   useEffect(() => { setSelection(selected?.identity); }, [selected?.identity]);
   const filters: { id: SwapPlanFilter; label: string }[] = [{ id: 'all', label: 'All' }, { id: 'ask1', label: 'Ask 1' }, { id: 'ask2', label: 'Ask 2' }, { id: 'ask3', label: 'Ask 3' }, { id: 'noAlerts', label: result.noRulesWarning ? 'Not checked' : 'No alerts' }, { id: 'blocks', label: 'Blocks' }];
+  const notOnRotaThen = new Set(result.ruledOut.filter(row => row.reason === 'Not on the rota then').map(row => row.staffId));
+  const visibleRuledOut = result.ruledOut.filter(row => row.reason !== 'Not on the rota then');
   const grouped = new Map<string, typeof result.ruledOut>();
-  for (const row of result.ruledOut) grouped.set(row.group, [...(grouped.get(row.group) ?? []), row]);
+  for (const row of visibleRuledOut) grouped.set(row.group, [...(grouped.get(row.group) ?? []), row]);
   const groupLabels: Record<string, string> = { notOnRota: 'Not on rota', working: 'Working', leave: 'On leave', training: 'Training', excluded: 'Excluded', other: 'Other' };
   const limitLine = resultLimitsLine(result);
   const showMore = () => { moreRef.current?.scrollIntoView({ block: 'center' }); moreRef.current?.querySelector('button')?.focus(); };
@@ -257,7 +260,7 @@ export function Results({ result, staff, requesterId, snapshot, settings, profil
         {result.requestAsLeave.length > 0 && <section><h3>Request as annual leave, no swap needed</h3><ul className="plain-list">{result.requestAsLeave.map(item => <li key={`${item.date}-${item.activity}`}>{item.activity} on {formatDateLong(item.date)}</li>)}</ul></section>}
         {staffingSummaryLine(result.leaveWarnings, result.existingShortages) && <details className="swap-staffing-summary"><summary>{staffingSummaryLine(result.leaveWarnings, result.existingShortages)}</summary>{result.leaveWarnings.map(warning => <p key={warning.date}>{staffingLine(warning)}</p>)}{result.existingShortages.map(shortage => <p key={`existing-shortage-${shortage.date}`}>Already short: {staffingLine(shortage)}</p>)}</details>}
       </div>
-      <details className="card swap-reasons" open={result.plans.length === 0 || undefined}><summary>Why other doctors were ruled out</summary>{result.ruledOut.length === 0 ? <p className="muted">No further reasons were recorded.</p> : [...grouped].map(([group, rows]) => <section key={group}><h3>{groupLabels[group] ?? group} ({rows.length})</h3>{rows.map((item, index) => <p key={`${item.staffId}-${item.unit.dates.join()}-${index}`}><b>{doctorName(staff, item.staffId)}</b>: {displayRuledOutReason(item.reason)}</p>)}</section>)}{!!result.notCheckedYet?.length && <section><h3>Not checked yet ({result.notCheckedYet.length})</h3>{[...new Set(result.notCheckedYet.map(item => item.staffId))].map(id => <p key={id}><b>{doctorName(staff, id)}</b>: not checked yet</p>)}</section>}</details>
+      <details className="card swap-reasons" open={result.plans.length === 0 || undefined}><summary>Why other doctors were ruled out</summary>{notOnRotaThen.size > 0 && <p>{notOnRotaThen.size} {notOnRotaThen.size === 1 ? 'person' : 'people'} not on the rota then</p>}{visibleRuledOut.length === 0 && notOnRotaThen.size === 0 ? <p className="muted">No further reasons were recorded.</p> : [...grouped].map(([group, rows]) => <section key={group}><h3>{groupLabels[group] ?? group} ({rows.length})</h3>{rows.map((item, index) => <p key={`${item.staffId}-${item.unit.dates.join()}-${index}`}><b>{doctorName(staff, item.staffId)}</b>: {displayRuledOutReason(item.reason)}</p>)}</section>)}{!!result.notCheckedYet?.length && <section><h3>Not checked yet ({result.notCheckedYet.length})</h3>{[...new Set(result.notCheckedYet.map(item => item.staffId))].map(id => <p key={id}><b>{doctorName(staff, id)}</b>: not checked yet</p>)}</section>}</details>
   </div>;
 }
 

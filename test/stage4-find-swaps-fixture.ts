@@ -22,6 +22,7 @@ export function stage4Workspace(noRules = false): Workspace {
   for (const date of ['2027-01-05', '2027-01-06']) { put('ellis', date, 'longDay'); put('rowan', date, 'zero'); }
   for (const date of ['2026-12-29', '2026-12-30']) { put('moss', date, 'longDay'); put('vale', date, 'zero'); }
   for (const date of ['2027-01-19', '2027-01-20']) { put('vale', date, 'longDay'); put('rowan', date, 'zero'); }
+  put('hart', '2027-01-08', 'longDay'); put('rowan', '2027-01-08', 'zero');
   put('quinn', '2027-01-07', 'longDay'); put('rowan', '2027-01-07', 'zero');
   for (const date of ['2027-01-14', '2027-01-15']) { put('hayes', date, 'longDay'); put('rowan', date, 'leave'); }
   snapshot.unavailability = ['2027-01-14', '2027-01-15'].map(date => ({ staffId: 'rowan', date, kind: 'leave', reason: 'Annual leave' }));

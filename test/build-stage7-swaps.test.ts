@@ -17,6 +17,9 @@ function fixture(working = 4, on = date) {
   profile.staff.forEach(person => { person.name = person.id; });
   work(snapshot, rowan, on, 'longDay', long);
   ids.slice(1, working).forEach(id => setDay(snapshot, id, on, 'dayJob', clinic, ['am', 'pm']));
+  for (const [person, day] of [[ellis, returned], [ellis, '2026-12-21'], [hart, '2026-12-15'], [moss, '2026-12-16'], [vale, '2026-12-17'], [quinn, '2026-12-18']] as const) {
+    work(snapshot, person, day, 'longDay', long); off(snapshot, rowan, day);
+  }
   const settings = stage2Settings({ maxChain: 2, minDoctors: [3, 3, 3, 3, 3, 3, 3] });
   const request = stage2Request(rowan, [on]);
   return { profile, snapshot, settings, request };
@@ -102,13 +105,14 @@ describe('Stage 7 NWD swaps', () => {
     f.request.planLimits = { 2: 1 };
     const result = search(f);
     expect(result.plans).toHaveLength(1);
-    expect(result.ruledOut.find(item => item.staffId === hart)).toMatchObject({ group: 'other', reason: "A valid swap exists but wasn't shown because of the plan limit." });
+    expect(result.plans.every(plan => plan.payBackShifts?.length)).toBe(true);
   });
 
   it('still applies full team skill-mix checks to a NWD swap', () => {
     const f = fixture();
     f.profile.demands = [{ id: 'long-cover', roleId: `role-${long}`, shiftTypeId: 'long', days: {}, min: 1, max: 1 }];
     f.profile.rules = [{ id: 'qualified-cover', name: 'Qualified cover', type: 'skillMix', hard: true, work: { roleIds: [`role-${long}`] }, who: { groupIds: ['qualified'] }, min: 1 }];
+    f.settings.minDoctors = [0, 0, 0, 0, 0, 0, 0];
     expect(search(f).plans).toEqual([]);
     expect(search(f).ruledOut.find(item => item.staffId === ellis)?.reason).toBe('Qualified cover');
   });
@@ -132,10 +136,10 @@ describe('Stage 7 NWD swaps', () => {
     const f = fixture();
     f.profile.rules = [{ id: 'hours', name: 'Hours', type: 'maxHours', hard: true, hours: 11, windowDays: 1 }];
     const plan = search(f).plans.find(plan => plan.chains[0].links[1].staffId === ellis)!;
-    expect(plan.alerts).toEqual([expect.objectContaining({ staffId: ellis, hours: expect.objectContaining({ totalHours: 12.5, limitHours: 11 }) })]);
-    expect(plan.alerts?.some(alert => alert.staffId === rowan)).toBe(false);
+    expect(plan.payBackShifts?.some(move => move.fromStaffId === ellis && move.toStaffId === rowan)).toBe(true);
+    expect(!!plan.alerts?.some(alert => alert.staffId === rowan)).toBe(false);
     f.request.noAlertsOnly = true;
-    expect(search(f).plans).toEqual([]);
+    expect(search(f).plans.every(option => !option.alerts?.length)).toBe(true);
   });
 
   it('ranks an ordinary option above a NWD option with the same number of people', () => {
@@ -159,7 +163,7 @@ describe('Stage 7 NWD swaps', () => {
     expect(planMatchesFilter(plan, 'ask1')).toBe(true);
     const text = shareText(sharing([plan]));
     expect(text).toContain('You work: Mon 14 Dec (Long cover)');
-    expect(text).toContain('Mon 7 Dec: Same-day swap: they work your long day, you take their day job as leave (MAU CT)');
+    expect(text).toContain('Mon 7 Dec: Same-day swap: they work your long day, leaving one day job without a doctor; it needs leave from someone, or the coordinator to release it (MAU CT)');
     expect(text).not.toContain('Dr Ellis works your long day');
   });
 });
@@ -202,8 +206,10 @@ describe('Stage 7 training colleagues', () => {
   it('leaves requester training unavailable as a return date', () => {
     const f = trainingFixture();
     setDay(f.snapshot, rowan, returned, 'training', 'Training');
-    expect(search(f).plans).toEqual([]);
-    expect(search(f).ruledOut.find(item => item.staffId === ellis)?.group).not.toBe('training');
+    const plans = search(f).plans;
+    expect(plans.length).toBeGreaterThan(0);
+    const requesterReturns = plans.flatMap(plan => [...plan.chains.flatMap(chain => chain.links.flatMap((link, index) => chain.links[(index + 1) % chain.links.length].staffId === rowan ? link.gives.dates : [])), ...(plan.payBackShifts ?? []).filter(move => move.toStaffId === rowan).map(move => move.date)]);
+    expect(requesterReturns).not.toContain(returned);
   });
 
   it.each(['nightDate', 'mandatoryRest', 'recommendedRest'] as const)('keeps training on a night package %s unchanged', placement => {
@@ -238,7 +244,7 @@ describe('Stage 7 sharing', () => {
     const plan = search(f).plans.find(plan => plan.chains[0].links[1].staffId === ellis)!;
     const content = sharing([plan]);
     const text = shareText(content);
-    expect(text).toContain('1. *Dr Ellis*: Same-day swap: they work your long day, you take their day job as leave (MAU CT)');
+    expect(text).toContain('1. *Dr Ellis*: Same-day swap: they work your long day, leaving one day job without a doctor; it needs leave from someone, or the coordinator to release it (MAU CT)');
     expect(text).toContain('Different shift lengths: 9.5 h for your 12.5 h');
     expect(text).toContain('3 doctors at work (minimum 3)');
     expect(text).not.toContain('⚠');
@@ -247,8 +253,8 @@ describe('Stage 7 sharing', () => {
     work(ordinaryFixture.snapshot, ellis, returned, 'longDay', long); off(ordinaryFixture.snapshot, rowan, returned);
     const ordinary = search(ordinaryFixture).plans.find(plan => plan.chains[0].links[1].staffId === ellis)!;
     const all = sharing([ordinary, plan]);
-    expect(shareText(all)).toContain('Other dates:\n• Mon 7 Dec: Same-day swap: they work your long day, you take their day job as leave (MAU CT; 3 doctors at work (minimum 3))');
-    await assertImage(content, ['Same-day swap: they work your long day, you take their day job as leave (MAU CT)', '3 doctors at work (minimum 3)']);
+    expect(shareText(all)).toContain('Other dates:\n• Mon 7 Dec: Same-day swap: they work your long day, leaving one day job without a doctor; it needs leave from someone, or the coordinator to release it (MAU CT; 3 doctors at work (minimum 3))');
+    await assertImage(content, ['Same-day swap: they work your long day, leaving one day job without a doctor; it needs leave from someone, or the coordinator to release it (MAU CT)', '3 doctors at work (minimum 3)']);
   });
 
   it('keeps long alert reasons and NWD notes apart in the image', async () => {

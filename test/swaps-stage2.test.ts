@@ -391,7 +391,8 @@ describe('Stage 2 swap search (tester)', () => {
       ]);
       const result = findSwaps(p, s, stage2Settings({ minDoctors: [0, 0, 0, 0, 0, 0, 0], minDoctorsBankHoliday: 0, maxChain: 2 }), request);
       expect(result.extraShiftsToHandBack).toContainEqual({ date: extraNightDate, activity: 'Night List' });
-      expect(result.plans.some(plan => plan.chains.some(chain => chain.sameDay && chain.links.some(link => link.staffId === 'cover')))).toBe(true);
+      expect(result.plans).toHaveLength(0);
+      expect(result.ruledOut.some(item => item.reason.includes('no long days to pay back 1 long days'))).toBe(true);
     });
 
     it('clashes on any night in a block and moves the whole block at equal length only', () => {
@@ -448,7 +449,7 @@ describe('Stage 2 swap search (tester)', () => {
       expect(result.plans).toEqual([]);
       expect(result.ruledOut.find(r => r.staffId === 'blank-day')).toMatchObject({
         group: 'notOnRota',
-        reason: 'Not on the rota on these dates',
+        reason: 'Not on the rota then',
       });
       expect(result.ruledOut.find(r => r.staffId === 'regular-off')?.reason).toMatch(/regular day off/i);
       expect(result.ruledOut.find(r => r.staffId === 'excluded')?.reason).toMatch(/excluded/i);

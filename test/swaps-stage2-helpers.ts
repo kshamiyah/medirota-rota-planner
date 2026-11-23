@@ -440,7 +440,7 @@ type BreachKind = 'ignore' | 'alert' | 'reject';
 
 function breachKind(violation: Violation, profile: Profile): BreachKind {
   const rule = profile.rules.find(entry => entry.id === violation.ruleId);
-  if (rule?.type === 'weekendFrequency') return 'ignore';
+  if (rule?.type === 'weekendFrequency') return rule.hard ? 'alert' : 'reject';
   if (rule?.hard && (rule.type === 'minRest' || rule.type === 'restAfterRun' || rule.type === 'restAfterBlock' ||
     rule.type === 'maxHours' || rule.type === 'maxConsecutive' || rule.type === 'minBlock' ||
     (rule.type === 'count' && !!(rule as Rule & { perWeekAverage?: boolean }).perWeekAverage))) return 'alert';

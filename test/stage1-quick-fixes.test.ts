@@ -83,7 +83,8 @@ describe('Stage 1 quick fixes', () => {
   it('formats ruled-out copy without changing the engine reason or its ISO date', () => {
     expect(displayRuledOutReason('The doctor is not off (night).')).toBe("They're on a night.");
     expect(displayRuledOutReason('The doctor is not off (dayJob).')).toBe("They're on a day job.");
-    expect(displayRuledOutReason('Not on the rota on these dates')).toBe("Their week isn't imported");
+    expect(displayRuledOutReason('Not on the rota then')).toBe('Not on the rota then');
+    expect(displayRuledOutReason("Their week isn't imported")).toBe("Their week isn't imported");
     expect(displayRuledOutReason('Working nights on 2026-12-29')).toBe('On nights on Tue 29 Dec');
     expect(displayRuledOutReason("A valid swap exists but wasn't shown because of the plan limit.")).toBe("There's a swap with this person, but it didn't make the first page. Use Find 50 more to see it.");
   });
@@ -145,7 +146,7 @@ describe('Stage 1 quick fixes', () => {
     expect(showChosenPeopleHeading('prefer', ['hart'])).toBe(true);
   });
 
-  it('keeps Find swaps digests identical to the main-era fixture on every Stage 7 case', () => {
+  it('keeps Find swaps digests identical to the captured balance-aware fixture on every Stage 7 case', () => {
     const digests: Record<string, string> = {};
     for (const kind of stage7Cases) {
       const { ws, request } = stage7Fixture(kind);
