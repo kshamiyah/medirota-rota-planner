@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { addDays } from '../src/engine/calendar';
-import { findSwaps, type SwapPlan } from '../src/engine/swaps';
+import { findSwaps, rankPayBackSets, type SwapPlan } from '../src/engine/swaps';
+import { swapStrainLines } from '../src/engine/strain';
 import { chainSentences, planMatchesFilter, swapPlanNotes } from '../src/app/swapsView';
 import { makeShareContent, renderSharePng, shareText } from '../src/app/swapShare';
 import { blankSnapshot, off, setDay, stage2Profile, stage2Request, stage2Settings, work } from './swaps-stage2-helpers';
@@ -31,6 +32,26 @@ function sharing(plans: SwapPlan[]) {
 }
 
 describe('Stage 7 NWD swaps', () => {
+  it('orders pay-back sets by the least added strain after the existing preferences', () => {
+    const f=fixture(4);
+    Object.assign(f.snapshot,blankSnapshot(ids,10));
+    work(f.snapshot,rowan,date,'longDay',long);
+    ids.slice(1,4).forEach(id=>setDay(f.snapshot,id,date,'dayJob',clinic,['am','pm']));
+    for(const person of ids.slice(1)) off(f.snapshot,person,'2026-12-21');
+    for(const [person,day] of [[hart,'2026-12-15'],[moss,'2026-12-16'],[vale,'2026-12-17'],[quinn,'2026-12-18']] as const) off(f.snapshot,person,day);
+    f.request.cantWorkDates=[date];
+    f.request.returnWindow={kind:'dates',from:'2026-12-14',to:'2026-12-28'};
+    for(let offset=0;offset<4;offset++)work(f.snapshot,rowan,addDays('2026-12-09',offset),'night','Night cover');
+    for(const candidate of ['2026-12-14','2026-12-28']){
+      work(f.snapshot,ellis,candidate,'longDay',long);
+      off(f.snapshot,rowan,candidate);
+    }
+    const choices=['2026-12-14','2026-12-28'].map(candidate=>[{fromStaffId:ellis,toStaffId:rowan,date:candidate,activity:long}]);
+    const ordered=rankPayBackSets(f.profile,f.snapshot,choices,'consecutive','noPreference',new Set());
+    const score=(set:typeof choices[number])=>swapStrainLines(f.profile,f.snapshot,{chains:[],payBackShifts:set}).worsening;
+    expect(ordered.map(score)).toEqual([...choices].sort((a,b)=>score(a)-score(b)).map(score));
+  });
+
   it.each([{ working: 4, expected: 3 }, { working: 5, expected: 4 }])('offers a full day job with $expected of 3 working after leave', ({ working, expected }) => {
     const f = fixture(working);
     f.settings.hoursTolerance = 0;

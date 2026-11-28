@@ -1305,3 +1305,14 @@ label.setup-choice-card { display: flex; align-items: center; justify-content: f
   .swap-day-marks small { overflow-wrap: anywhere; font-size: 9px; }
   .swap-results .swap-share-panel { position: relative; inset: auto; width: 100%; }
 }
+.strain-line { display:block; color:var(--muted); font-weight:400; margin-top:3px; }
+.locum-page { max-width:1100px; margin:0 auto; padding:24px; }
+.locum-controls { display:flex; flex-wrap:wrap; align-items:end; gap:12px; margin:20px 0; }
+.locum-controls .field { min-width:140px; }
+.locum-result { margin:16px 0; }
+.strain-strip { display:grid; grid-template-columns:repeat(15,minmax(48px,1fr)); gap:4px; overflow-x:auto; }
+.strain-day { display:flex; flex-direction:column; align-items:center; gap:4px; min-width:48px; padding:6px 3px; border-radius:8px; background:var(--fill); font-size:11px; text-align:center; }
+.strain-day i { display:block; width:18px; min-height:8px; border-radius:3px 3px 0 0; background:#46a580; }
+.strain-day.strain-tired { background:#fff1d7; }.strain-day.strain-tired i { background:#dc9d31; }
+.strain-day.strain-very-tired { background:#ffe2df; }.strain-day.strain-very-tired i { background:#c8483e; }
+.strain-day small { font-size:10px; }

@@ -1,8 +1,10 @@
 import { optionNotes, ownLeaveText, payBackSentences, SAME_DAY_EXPLANATION } from './swapResultsView';
-import type { ISODate } from '../engine/types';
+import type { ISODate, Profile } from '../engine/types';
+import type { RotaSnapshot } from '../engine/swaps';
+import { swapStrainLines } from '../engine/strain';
 import type { DayJobSwapGroup } from './dayJobSwaps';
 import type { SwapPlan, SwapUnit } from '../engine/swaps';
-import { completePlansFirst, partialCoverageTitle, visibleSwapPlans, type SwapPlanFilter, type SwapResultHides } from './swapsView';
+import { completePlansFirst, partialCoverageTitle, planMatchesFilter, visibleSwapPlans, type SwapPlanFilter, type SwapResultHides } from './swapsView';
 import { formatDateLong } from './components/ui';
 
 export interface ShareRow {
@@ -49,6 +51,7 @@ export interface ShareInput {
   limit: 5 | 10 | 'all';
   /** Search still has unloaded pages (Find 50 more / plan limits). */
   searchIncomplete?: boolean;
+  strain?:{profile:Profile;snapshot:RotaSnapshot;bankHolidays:ISODate[]};
 }
 export const DEFAULT_SHARE_LIMIT = 10 as const;
 
@@ -262,7 +265,12 @@ export function makeShareContent(input: ShareInput): ShareContent {
   const extraShiftsToHandBack = (input.extraShiftsToHandBack ?? []).map(item => `Extra shift on ${formatShareDate(item.date, requestedYear)} (${item.activity}): hand back to medical staffing`);
   const filtered = visibleSwapPlans(input.plans, input.filter, input.hides);
   const grouped = new Map<string, SwapPlan[]>();
-  for (const plan of completePlansFirst(filtered)) {
+  const ordered=completePlansFirst(filtered);
+  if(input.strain) ordered.sort((a,b)=>{
+    const bucket=(plan:SwapPlan)=>Number(plan.remaining.length>0)*2+Number(!planMatchesFilter(plan,'noAlerts'));
+    return bucket(a)-bucket(b)||swapStrainLines(input.strain!.profile,input.strain!.snapshot,a,input.strain!.bankHolidays).worsening-swapStrainLines(input.strain!.profile,input.strain!.snapshot,b,input.strain!.bankHolidays).worsening;
+  });
+  for (const plan of ordered) {
     const key = planKey(plan, input.requesterId);
     grouped.set(key, [...(grouped.get(key) ?? []), plan]);
   }
@@ -288,6 +296,7 @@ export function makeShareContent(input: ShareInput): ShareContent {
           : `${date}: ${SAME_DAY_EXPLANATION} (${activity})`;
       }) : []),
       ...optionNotes(best, input.requesterId, input.nameFor, date => formatShareDate(date, requestedYear)).filter(note => note !== SAME_DAY_EXPLANATION),
+      ...(input.strain ? swapStrainLines(input.strain.profile,input.strain.snapshot,best,input.strain.bankHolidays).lines : []),
     ];
     const alternativeOptions = allAlternatives ? distinct.options.slice(1) : distinct.options.slice(1, 4);
     const row: ShareRow = {

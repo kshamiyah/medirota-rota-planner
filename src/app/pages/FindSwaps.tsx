@@ -127,7 +127,7 @@ export function SwapOptionDetail({ plan, index, staff, requesterId, snapshot, se
 
 export function SwapOptionList({ rows, selectedIdentity, staff, requesterId, noRulesWarning, onSelect }: { rows: OptionRow[]; selectedIdentity?: string; staff: Staff[]; requesterId: string; noRulesWarning?: boolean; onSelect: (identity: string) => void }) {
   const selected = selectedOption(rows, selectedIdentity);
-  return <section className="swap-option-list" aria-label="Options">{rows.map((row, index) => <Fragment key={row.identity}>{row.section && row.section !== rows[index - 1]?.section && <h3 className="swap-list-section">{row.section}</h3>}<button type="button" className="swap-option-row" aria-current={row.identity === selected?.identity ? 'true' : undefined} onClick={() => onSelect(row.identity)}><span className="swap-option-number">{row.number}</span><span className="swap-option-description"><b>{optionContacts(row.plan, requesterId).map(id => doctorName(staff, id)).join(', ')}</b><span>{optionSummary(row.plan, requesterId)}</span></span><span className={`swap-option-badge ${optionBadge(row.plan, noRulesWarning) === 'No alerts' ? 'swap-badge-ok' : ''}`}>{optionBadge(row.plan, noRulesWarning)}</span></button></Fragment>)}</section>;
+  return <section className="swap-option-list" aria-label="Options">{rows.map((row, index) => <Fragment key={row.identity}>{row.section && row.section !== rows[index - 1]?.section && <h3 className="swap-list-section">{row.section}</h3>}<button type="button" className="swap-option-row" aria-current={row.identity === selected?.identity ? 'true' : undefined} onClick={() => onSelect(row.identity)}><span className="swap-option-number">{row.number}</span><span className="swap-option-description"><b>{optionContacts(row.plan, requesterId).map(id => doctorName(staff, id)).join(', ')}</b><span>{optionSummary(row.plan, requesterId)}</span>{row.strainLines?.map(line=><small className="strain-line" key={line}>{line}</small>)}</span><span className={`swap-option-badge ${optionBadge(row.plan, noRulesWarning) === 'No alerts' ? 'swap-badge-ok' : ''}`}>{optionBadge(row.plan, noRulesWarning)}</span></button></Fragment>)}</section>;
 }
 
 function UnitList({ title, units }: { title: string; units: SwapUnit[] }) {
@@ -135,7 +135,7 @@ function UnitList({ title, units }: { title: string; units: SwapUnit[] }) {
   return <section><h3>{title}</h3><ul className="plain-list">{units.map(unit => <li key={`${unit.staffId}-${unit.kind}-${unit.dates.join()}`}>{unitDescription(unit)}</li>)}</ul></section>;
 }
 
-function ShareResults({ plans, filter, hides, requesterId, staff, covered, existingShortages, extraShiftsToHandBack, importedAt, searchIncomplete }: { plans: SwapPlan[]; filter: SwapPlanFilter; hides: SwapResultHides; requesterId: string; staff: Staff[]; covered: SwapUnit[]; existingShortages: { date: ISODate; doctors: number; minimum: number }[]; extraShiftsToHandBack?: { date: ISODate; activity: string }[]; importedAt?: string; searchIncomplete?: boolean }) {
+function ShareResults({ plans, filter, hides, requesterId, staff, covered, existingShortages, extraShiftsToHandBack, importedAt, searchIncomplete, profile, snapshot, settings }: { plans: SwapPlan[]; filter: SwapPlanFilter; hides: SwapResultHides; requesterId: string; staff: Staff[]; covered: SwapUnit[]; existingShortages: { date: ISODate; doctors: number; minimum: number }[]; extraShiftsToHandBack?: { date: ISODate; activity: string }[]; importedAt?: string; searchIncomplete?: boolean; profile:Profile;snapshot:RotaSnapshot;settings:SwapSettings }) {
   const [open, setOpen] = useState(false);
   const [limit, setLimit] = useState<5 | 10 | 'all'>(DEFAULT_SHARE_LIMIT);
   const [message, setMessage] = useState('');
@@ -143,8 +143,8 @@ function ShareResults({ plans, filter, hides, requesterId, staff, covered, exist
   const [imageUrl, setImageUrl] = useState('');
   const requesterName = doctorName(staff, requesterId);
   const nameFor = (id: string) => doctorName(staff, id);
-  const input = { plans, filter, hides, requesterId, requesterName, nameFor, covered: covered.map(unit => ({ dates: unit.dates, activity: unit.activity, kind: unit.kind })), existingShortages, extraShiftsToHandBack, importedAt, limit, searchIncomplete };
-  const content = useMemo(() => makeShareContent(input), [plans, filter, hides, requesterId, requesterName, staff, covered, existingShortages, extraShiftsToHandBack, importedAt, limit, searchIncomplete]);
+  const input = { plans, filter, hides, requesterId, requesterName, nameFor, covered: covered.map(unit => ({ dates: unit.dates, activity: unit.activity, kind: unit.kind })), existingShortages, extraShiftsToHandBack, importedAt, limit, searchIncomplete, strain:{profile,snapshot,bankHolidays:settings.bankHolidays} };
+  const content = useMemo(() => makeShareContent(input), [plans, filter, hides, requesterId, requesterName, staff, covered, existingShortages, extraShiftsToHandBack, importedAt, limit, searchIncomplete,profile,snapshot,settings.bankHolidays]);
   const text = shareText(content);
   useEffect(() => {
     if (!open) return;
@@ -228,7 +228,7 @@ export function Results({ result, staff, requesterId, snapshot, settings, profil
   const detailRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLDivElement>(null);
   const counts = planFilterCounts(result.plans, hides);
-  const rows = optionRows(result.plans, filter, hides, hasChosenPeople, askMode);
+  const rows = optionRows(result.plans, filter, hides, hasChosenPeople, askMode, {profile,snapshot,bankHolidays:settings.bankHolidays});
   const selected = selectedOption(rows, selection);
   useEffect(() => { setSelection(selected?.identity); }, [selected?.identity]);
   const filters: { id: SwapPlanFilter; label: string }[] = [{ id: 'all', label: 'All' }, { id: 'ask1', label: 'Ask 1' }, { id: 'ask2', label: 'Ask 2' }, { id: 'ask3', label: 'Ask 3' }, { id: 'noAlerts', label: result.noRulesWarning ? 'Not checked' : 'No alerts' }, { id: 'blocks', label: 'Blocks' }];
@@ -251,7 +251,7 @@ export function Results({ result, staff, requesterId, snapshot, settings, profil
         </div>
         {selected && <div className="swap-detail-column" ref={detailRef} tabIndex={-1}><button type="button" className="swap-back-options" onClick={() => { setDetailOpen(false); requestAnimationFrame(() => { document.querySelector<HTMLButtonElement>('.swap-option-row[aria-current="true"]')?.focus({ preventScroll: true }); window.scrollTo({ top: scrollPlace.current }); }); }}>Back to options</button><SwapOptionDetail key={selected.identity} plan={selected.plan} index={selected.number - 1} staff={staff} requesterId={requesterId} snapshot={snapshot} settings={settings} profile={profile} leaveDates={leaveDates} decline={decline} findLongDay={findLongDay} noRulesWarning={result.noRulesWarning} /></div>}
       </div>
-      <ShareResults plans={rows.map(row => row.plan)} filter={filter} hides={hides} requesterId={requesterId} staff={staff} covered={result.clashes} existingShortages={result.existingShortages} extraShiftsToHandBack={result.extraShiftsToHandBack} importedAt={latestImport(snapshot)} searchIncomplete={!!(result.morePlanSizes?.length || result.limits?.length || result.truncated)} />
+      <ShareResults plans={rows.map(row => row.plan)} filter={filter} hides={hides} requesterId={requesterId} staff={staff} covered={result.clashes} existingShortages={result.existingShortages} extraShiftsToHandBack={result.extraShiftsToHandBack} importedAt={latestImport(snapshot)} searchIncomplete={!!(result.morePlanSizes?.length || result.limits?.length || result.truncated)} profile={profile} snapshot={snapshot} settings={settings} />
     </>}
       <div className="card stack">
         <UnitList title="Shifts that need arranging" units={result.clashes} />

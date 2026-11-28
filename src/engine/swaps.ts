@@ -1,6 +1,7 @@
 import { addDays, dateRange, matchesDay, shiftHours, weekday } from './calendar';
 import { activeRules } from './semantics';
 import { validate, type Violation } from './validate';
+import { swapStrainLines } from './strain';
 import type { Assignment, ISODate, Profile, RotaProblem, Rule, ShiftType, Weekday } from './types';
 
 export type DayStatus = 'night' | 'longDay' | 'partShift' | 'dayJob' | 'leave' | 'training' | 'zero' | 'available' | 'notAvailable' | 'blank';
@@ -1051,6 +1052,26 @@ function comparePlans(a: SwapPlan, b: SwapPlan, returnPattern: NonNullable<SwapR
     planDistance(a) - planDistance(b);
 }
 
+/** Order equivalent pay-back choices by saved preferences, then their strain increase. */
+export function rankPayBackSets(profile: Profile, snapshot: RotaSnapshot, candidates: PayBackShift[][],
+  pattern: NonNullable<SwapRequest['returnPattern']>, dayTypePreference: NonNullable<SwapRequest['returnDayType']>, bankHolidays: ReadonlySet<ISODate>, strainRank = new Map<string,number>()): PayBackShift[][] {
+  const rank = (moves: PayBackShift[]) => {
+    const dates = [...new Set(moves.map(move => move.date))].sort();
+    const consecutive = dates.length < 2 || dates.every((date,index) => index === 0 || addDays(dates[index-1]!,1) === date);
+    const patternPenalty = pattern === 'noPreference' ? 0 : (pattern === 'consecutive') === consecutive ? 0 : 1;
+    const dayPenalty = dayTypePreference === 'noPreference' || dates.every(date => (dayTypePreference === 'weekdays' ? weekday(date) < 5 && !bankHolidays.has(date) : weekday(date) >= 5 || bankHolidays.has(date))) ? 0 : 1;
+    const strainKey=moves.map(move=>`${move.fromStaffId}>${move.toStaffId}:${move.date}:${move.activity}`).sort().join('|');
+    let strain = strainRank.get(strainKey);
+    if (strain === undefined) { strain = swapStrainLines(profile,snapshot,{chains:[],payBackShifts:moves},[...bankHolidays]).worsening; strainRank.set(strainKey,strain); }
+    return [patternPenalty,dayPenalty,strain,...dates.map(date=>Number(date.replaceAll('-','')))];
+  };
+  return candidates.sort((a,b) => {
+    const left=rank(a),right=rank(b);
+    for(let index=0;index<Math.max(left.length,right.length);index++) if((left[index]??0)!==(right[index]??0)) return (left[index]??0)-(right[index]??0);
+    return 0;
+  });
+}
+
 function planHasMissedTraining(plan: SwapPlan): boolean {
   return !!plan.missedTraining?.length;
 }
@@ -1086,9 +1107,14 @@ export function findSwaps(profile: Profile, snapshot: RotaSnapshot, settings: Sw
   const context = makeValidationContext(profile, snapshot, settings, request);
   const result: SwapResult = { clashes: [], sortByHand: [], requestAsLeave: [], extraShiftsToHandBack: [], plans: [], ruledOut: [], leaveWarnings: [], existingShortages: [], noRulesWarning: !activeRules(profile).some(rule => WORK_TIME_RULES.has(rule.type) || (rule.type === 'count' && !!rule.perWeekAverage)), truncated: false };
   if (!context) return result;
+  // A zero-hour min-rest rule cannot add a violation beyond overlap, which is
+  // checked separately. Skip redundant rules in the repeated movement checks.
+  const validationProfile = { ...context.profile, rules: context.profile.rules.filter(rule => rule.type !== 'minRest' || rule.hours > 0) };
+  const validationProblem = { ...context.problem, profile: validationProfile };
   const returnPattern = request.returnPattern ?? settings.returnPattern ?? 'consecutive';
   const returnDayType = request.returnDayType ?? settings.returnDayType ?? 'noPreference';
   const bankHolidays = new Set(settings.bankHolidays);
+  const payBackStrainCache = new Map<string,number>();
   const rankPlans = (a: SwapPlan, b: SwapPlan) => comparePlans(a, b, returnPattern, returnDayType, bankHolidays);
   const chosenStaff = new Set(request.askStaffIds ?? []);
   const preferChosen = request.askMode === 'prefer' && chosenStaff.size > 0;
@@ -1131,7 +1157,7 @@ export function findSwaps(profile: Profile, snapshot: RotaSnapshot, settings: Sw
     assignments: assignmentsForSwapValidation(context.assignments, snapshot, request),
   };
   const baselineAssignments = validationContext.assignments;
-  const baselineProblem = { ...context.problem, unavailability: relevantAvailability(context, baselineAssignments) };
+  const baselineProblem = { ...validationProblem, unavailability: relevantAvailability(context, baselineAssignments) };
   const baselineFull = validate(baselineProblem, baselineAssignments, { skipFairness: true });
   const baselineFullCounts = violationCounts(baselineFull.violations, context.profile);
   progress('Preparing swaps');
@@ -1153,7 +1179,7 @@ export function findSwaps(profile: Profile, snapshot: RotaSnapshot, settings: Sw
   const staffBaseline = (staffId: string) => {
     const cached = staffBaselineCache.get(staffId);
     if (cached) return cached;
-    const report = validate(context.problem, assignmentsByStaff.get(staffId) ?? [], { staffIds: [staffId], individualOnly: true });
+    const report = validate(validationProblem, assignmentsByStaff.get(staffId) ?? [], { staffIds: [staffId], individualOnly: true });
     const counts = violationCounts(report.violations.filter(violation => violation.staffId === staffId), context.profile);
     staffBaselineCache.set(staffId, counts);
     return counts;
@@ -1205,7 +1231,7 @@ export function findSwaps(profile: Profile, snapshot: RotaSnapshot, settings: Sw
         !movedIn.some(move => move.date === item.date) &&
         !(item.reason === 'Training' && staffId !== request.staffId && receives.some(record => record.unit.kind === 'longDay' && record.unit.dates.includes(item.date))) &&
         (item.kind !== 'nonWorking' || !receivedDates.has(item.date)));
-      const report = validate({ ...context.problem, unavailability: availability }, assignments, { staffIds: [staffId], individualOnly: true });
+      const report = validate({ ...validationProblem, unavailability: availability }, assignments, { staffIds: [staffId], individualOnly: true });
       const newViolations = addedViolations(
         report.violations.filter(violation => violation.staffId === staffId),
         staffBaseline(staffId),
@@ -1269,20 +1295,9 @@ export function findSwaps(profile: Profile, snapshot: RotaSnapshot, settings: Sw
     }
     const pattern = request.returnPattern ?? settings.returnPattern ?? 'consecutive';
     const dayTypePreference = request.returnDayType ?? settings.returnDayType ?? 'noPreference';
-    const rank = (moves: PayBackShift[]) => {
-      const dates = [...new Set(moves.map(move => move.date))].sort();
-      const consecutive = dates.length < 2 || dates.every((date, index) => index === 0 || addDays(dates[index - 1], 1) === date);
-      const patternPenalty = pattern === 'noPreference' ? 0 : (pattern === 'consecutive') === consecutive ? 0 : 1;
-      const dayPenalty = dayTypePreference === 'noPreference' || dates.every(date => (dayTypePreference === 'weekdays' ? weekday(date) < 5 && !bankHolidays.has(date) : weekday(date) >= 5 || bankHolidays.has(date))) ? 0 : 1;
-      return [patternPenalty, dayPenalty, ...dates.map(date => Number(date.replaceAll('-', '')))];
-    };
-    const compare = (a: PayBackShift[], b: PayBackShift[]) => {
-      const x = rank(a), y = rank(b);
-      for (let index = 0; index < Math.max(x.length, y.length); index++) if ((x[index] ?? 0) !== (y[index] ?? 0)) return (x[index] ?? 0) - (y[index] ?? 0);
-      return 0;
-    };
+    const orderedCandidates = rankPayBackSets(profile,snapshot,candidates,pattern,dayTypePreference,bankHolidays,payBackStrainCache);
     // Owner, 23 November 2026: up to 5 pay-back choices per swap.
-    return candidates.sort(compare).slice(0, PAY_BACK_CHOICES);
+    return orderedCandidates.slice(0, PAY_BACK_CHOICES);
   };
 
   let timedOut = false;
@@ -1577,7 +1592,7 @@ export function findSwaps(profile: Profile, snapshot: RotaSnapshot, settings: Sw
       ...plan.chains.flatMap(chain => chain.links.map(link => link.staffId)),
       ...allExtraMoves.flatMap(move => [move.fromStaffId, move.toStaffId]),
     ])];
-    const full = validate({ ...context.problem, unavailability: relevantAvailability(validationContext, assignments, plan.chains, allExtraMoves) }, assignments, { scopeStaffIds: affectedStaffIds, skipFairness: true });
+    const full = validate({ ...validationProblem, unavailability: relevantAvailability(validationContext, assignments, plan.chains, allExtraMoves) }, assignments, { scopeStaffIds: affectedStaffIds, skipFairness: true });
     const newViolations = addedViolations(full.violations, baselineFullCounts, context.profile);
     const rejected = newViolations.find(violation => violationDisposition(violation, context.profile) === 'reject');
     if (rejected) {
@@ -1600,7 +1615,7 @@ export function findSwaps(profile: Profile, snapshot: RotaSnapshot, settings: Sw
         .filter(date => snapshot.days[request.staffId]?.[date]?.status === 'dayJob' && !leaveDates.has(date) && !movedDates.has(date));
       for (const date of candidateDates) {
         const withoutDay = assignments.filter(assignment => !(assignment.staffId === request.staffId && assignment.date === date));
-        const suggestionReport = validate({ ...context.problem, unavailability: relevantAvailability(validationContext, withoutDay, plan.chains, allExtraMoves) }, withoutDay, { scopeStaffIds: affectedStaffIds, skipFairness: true });
+        const suggestionReport = validate({ ...validationProblem, unavailability: relevantAvailability(validationContext, withoutDay, plan.chains, allExtraMoves) }, withoutDay, { scopeStaffIds: affectedStaffIds, skipFairness: true });
         const suggestionAdded = addedViolations(suggestionReport.violations, baselineFullCounts, context.profile);
         if (!suggestionAdded.some(isRequester72)) {
           const activity = snapshot.days[request.staffId]?.[date]?.activity ?? 'normal working day';

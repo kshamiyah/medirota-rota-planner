@@ -21,6 +21,7 @@ export const ICONS = {
   rules: <Icon><path d="M8 5.5h9M8 10h9M8 14.5h9" /><path d="M3 5.3l1 1 1.8-2" /><path d="M3 9.8l1 1 1.8-2" /><path d="M3 14.3l1 1 1.8-2" /></Icon>,
   people: <Icon><circle cx="10" cy="6.8" r="3" /><path d="M4 17c.7-3.2 3-5 6-5s5.3 1.8 6 5" /></Icon>,
   swaps: <Icon><path d="M4 6h10.5" /><path d="M12 3.5 14.5 6 12 8.5" /><path d="M16 14H5.5" /><path d="M8 11.5 5.5 14 8 16.5" /></Icon>,
+  locum: <Icon><path d="M10 3v14M3 10h14" /><circle cx="10" cy="10" r="7" /></Icon>,
   swapSettings: <Icon><circle cx="10" cy="10" r="2.5" /><path d="M10 3v2M10 15v2M3 10h2M15 10h2M5 5l1.4 1.4M13.6 13.6 15 15M15 5l-1.4 1.4M6.4 13.6 5 15" /></Icon>,
 };
 

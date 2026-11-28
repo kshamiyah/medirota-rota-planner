@@ -16,6 +16,7 @@ import { Sessions } from './pages/Sessions';
 import type { SettingsSection } from './pages/Settings';
 import { FairerRota } from './pages/FairerRota';
 import { SetupWizard } from './pages/SetupWizard';
+import { LocumCheckPage } from './pages/LocumCheck';
 import { shouldOpenFetchTabSetup, shouldShowSetupWizard } from './setupWizard';
 import { clearSetupReview } from './setupReview';
 import { clearSetupStep, savedSetupStep, SETUP_PROGRESS_KEY } from './pages/SetupWizard';
@@ -24,7 +25,7 @@ export const SETUP_DONE_KEY = 'rota-planner.setup-wizard-done.v1';
 export function dismissedSetupWizard(): boolean { try { return localStorage.getItem(SETUP_DONE_KEY) === 'yes'; } catch { return false; } }
 
 const NAV: { section: string; items: { id: Page; label: string }[] }[] = [
-  { section: '', items: [{ id: 'overview', label: 'Overview' }, { id: 'sessions', label: 'Sessions' }, { id: 'swaps', label: 'Find swaps' }, { id: 'fairer', label: 'Fairer rota' }] },
+  { section: '', items: [{ id: 'overview', label: 'Overview' }, { id: 'sessions', label: 'Sessions' }, { id: 'swaps', label: 'Find swaps' }, { id: 'locum', label: 'Locum checker' }, { id: 'fairer', label: 'Fairer rota' }] },
   { section: 'Workspace', items: [{ id: 'import', label: 'Update from MediRota' }, { id: 'settings', label: 'Settings' }] },
 ];
 
@@ -107,6 +108,7 @@ export function App() {
         {page === 'people' && <People />}
         {wizardMode && <div hidden={page !== 'setup'}><SetupWizard key={`${wizardMode}-${wizardEpoch}`} mode={wizardMode} initialStep={wizardInitialStep} onFinish={finishSetup} onLeave={leaveSetup} onReviewDetails={() => setPage('import')} onNavigate={nextPage => setPage(nextPage)} /></div>}
         {page === 'swaps' && <FindSwaps go={next => { if (next === 'rules') { setSettingsSection('rules'); setSettingsAnchor(''); setPage('settings'); } else setPage(next); }} />}
+        {page === 'locum' && <LocumCheckPage />}
         {page === 'swapSettings' && <SwapSettingsPage go={setPage} />}
       </main>
     </div>

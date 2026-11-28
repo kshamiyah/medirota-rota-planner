@@ -1,6 +1,7 @@
 import { addDays, dateRange, shiftHours, weekday } from '../engine/calendar';
 import { isCountedWork, snapshotAssignments, type RotaSnapshot, type SwapPlan, type SwapResult, type SwapSettings, type SwapUnit } from '../engine/swaps';
 import type { ISODate, Profile, Staff } from '../engine/types';
+import { swapStrainLines } from '../engine/strain';
 import { rotaShortCode } from './components/SwapDateCalendar';
 import { appendSwapPlans, chainSentences, completePlansFirst, partialCoverageTitle, planChainSize, planIdentity, planMatchesFilter, planMatchesHides, type SwapPlanFilter, type SwapResultHides } from './swapsView';
 
@@ -71,12 +72,15 @@ export function payBackSentences(plan: SwapPlan, requesterId: string, nameFor: (
     return `${worker} work${worker === 'You' ? '' : 's'} ${owner} long ${group.dates.length === 1 ? 'day' : 'days'} ${dates} to make it equal`;
   });
 }
-export interface OptionRow { plan: SwapPlan; number: number; identity: string; section?: 'Your chosen people' | 'Everyone else' }
-export function optionRows(plans: SwapPlan[], filter: SwapPlanFilter = 'all', hides: SwapResultHides = {}, hasChosenPeople = false, askMode?: 'everyone' | 'only' | 'prefer'): OptionRow[] {
+export interface OptionRow { plan: SwapPlan; number: number; identity: string; strainLines?:string[]; section?: 'Your chosen people' | 'Everyone else' }
+export function optionRows(plans: SwapPlan[], filter: SwapPlanFilter = 'all', hides: SwapResultHides = {}, hasChosenPeople = false, askMode?: 'everyone' | 'only' | 'prefer', strain?:{profile:Profile;snapshot:RotaSnapshot;bankHolidays?:ISODate[]}): OptionRow[] {
   const shown = plans.filter(plan => planMatchesFilter(plan, filter) && planMatchesHides(plan, hides));
   const isChosen = (plan: SwapPlan) => askMode === 'only' || !!plan.chosenPeople;
-  const ordered = hasChosenPeople ? [...completePlansFirst(shown.filter(isChosen)), ...completePlansFirst(shown.filter(plan => !isChosen(plan)))] : completePlansFirst(shown);
-  return ordered.map((plan, index) => ({ plan, number: index + 1, identity: planIdentity(plan), ...(hasChosenPeople ? { section: isChosen(plan) ? 'Your chosen people' as const : 'Everyone else' as const } : {}) }));
+  const strainCache=new Map<SwapPlan,{lines:string[];worsening:number}>();
+  const metric=(plan:SwapPlan)=>{let value=strainCache.get(plan);if(!value&&strain){value=swapStrainLines(strain.profile,strain.snapshot,plan,strain.bankHolidays);strainCache.set(plan,value);}return value;};
+  const ranked=(items:SwapPlan[])=>{const complete=completePlansFirst(items);if(!strain)return complete;return complete.map((plan,index)=>({plan,index,primary:Number(plan.remaining.length>0)*2+Number(!planMatchesFilter(plan,'noAlerts')),score:metric(plan)!.worsening})).sort((a,b)=>a.primary-b.primary||a.score-b.score||a.index-b.index).map(row=>row.plan);};
+  const ordered = hasChosenPeople ? [...ranked(shown.filter(isChosen)), ...ranked(shown.filter(plan => !isChosen(plan)))] : ranked(shown);
+  return ordered.map((plan, index) => ({ plan, number: index + 1, identity: planIdentity(plan), ...(strain?{strainLines:metric(plan)!.lines}:{}), ...(hasChosenPeople ? { section: isChosen(plan) ? 'Your chosen people' as const : 'Everyone else' as const } : {}) }));
 }
 /** Keep old options visible during both progress and completion of Find 50 more. */
 export function resultWithAppendedPlans(incoming: SwapResult, previous?: SwapResult, size?: 2 | 3 | 4): SwapResult {
