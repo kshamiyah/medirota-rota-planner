@@ -239,7 +239,7 @@ export function swapDateSummary(snapshot: RotaSnapshot, settings: SwapSettings, 
 export function partialCoverageTitle(plan: SwapPlan, requesterId: string): string | undefined {
   if (!plan.remaining.length) return undefined;
   const covered = [...new Set(plan.cleared.filter(unit => unit.staffId === requesterId).flatMap(unit => unit.dates))].sort();
-  if (!covered.length) return 'Covers part of the request';
+  if (!covered.length) return 'Request still needs cover';
   if (covered.length === 1) return `Covers ${formatDateLong(covered[0]).split(' ')[0]} only`;
   return `Covers ${covered.map(date => formatDateLong(date).replace(/^(\w+) (\d+) (\w+)$/, '$1 $2')).join(' and ')}`;
 }
@@ -329,13 +329,10 @@ export function movedShiftSentence(move: MovedShift, staff: Staff[], requesterId
 export const SAME_DAY_LABEL = 'Not like for like: they work a long day instead of their day job';
 
 export function swapPlanNotes(plan: SwapPlan, nameFor: (staffId: string) => string, dateFor: (date: ISODate) => string = formatDateLong): string[] {
-  const nameNotes = plan.people > 1;
   return [
     ...(plan.chains.some(chain => chain.sameDay) ? [SAME_DAY_LABEL] : []),
     ...plan.chains.filter(chain => chain.sameDay).map(chain => `${dateFor(chain.links[0].gives.dates[0])}: ${chain.sameDay!.doctors} of ${chain.sameDay!.minimum} working after leave`),
-    ...(plan.missedTraining ?? []).map(item => nameNotes
-      ? `${nameFor(item.staffId)}: Misses training on ${dateFor(item.date)}`
-      : `Misses training on ${dateFor(item.date)}`),
+    ...(plan.missedTraining ?? []).map(item => `⚠️ ${nameFor(item.staffId)} misses training on ${dateFor(item.date)}`),
   ];
 }
 
@@ -343,16 +340,13 @@ export function swapPlanNotes(plan: SwapPlan, nameFor: (staffId: string) => stri
 export function displayRuledOutReason(reason: string): string {
   if (reason === "A valid swap exists but wasn't shown because of the plan limit.") return "There's a swap with this person, but it didn't make the first page. Use Find 50 more to see it.";
   const statusWords: Record<string, string> = { night: "They're on a night.", dayJob: "They're on a day job.", longDay: "They're on a long day.", partShift: "They're on a part shift.", 'not imported': "Their week isn't imported.", training: "They're on training.", leave: "They're on leave.", available: "They're marked as available.", notAvailable: "They're marked as not available.", blank: "Not on the rota then." };
-  let text = reason
-    .replace('The doctor is not off (night).', "They're on a night.")
-    .replace('The doctor is not off (dayJob).', "They're on a day job.")
-    .replace('The doctor is not off (longDay).', "They're on a long day.")
-    .replace('The doctor is not off (partShift).', "They're on a part shift.")
-    .replace('The doctor is not off (not imported).', "Their week isn't imported.")
+  const text = reason
+    // The full stop is dropped when the engine adds "(your shift on …)".
+    .replace(/The doctor is not off \(([^)]+)\)(\.?)/, (_match, status: string, stop: string) => (statusWords[status] ?? "They're working.").replace(/\.$/, stop))
     .replace('Not on the rota on these dates', 'Not on the rota then')
+    .replace(/Not on the rota then on\b/g, 'Not on the rota on')
     .replace('Marked available rather than off', 'Marked as available')
     .replace('Working ', 'On ')
     .replace(/\bdayJob\b/g, 'day job');
-  text = text.replace(/The doctor is not off \(([^)]+)\)\./, (_match, status: string) => statusWords[status] ?? "They're working.");
   return text.replace(/\b\d{4}-\d{2}-\d{2}\b/g, value => new Date(`${value}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }));
 }

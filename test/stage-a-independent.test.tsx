@@ -95,7 +95,7 @@ describe('Stage A independent: not on the rota then (decision 8)', () => {
       person.name = ['Dr Rowan', 'Dr Ellis', 'Dr Hart', 'Dr Moss'][index];
     });
     const result = findSwaps(profile, snapshot, stage2Settings({ maxChain: 2 }), stage2Request('rowan', ['2026-11-10']));
-    expect(result.ruledOut.filter(row => row.reason === 'Not on the rota then').map(row => row.staffId).sort())
+    expect(result.ruledOut.filter(row => row.reason.startsWith('Not on the rota then on ')).map(row => row.staffId).sort())
       .toEqual(['hart', 'moss']);
 
     // Missing day object (not a blank cell) keeps "Their week isn't imported" with the name shown.
@@ -103,9 +103,9 @@ describe('Stage A independent: not on the rota then (decision 8)', () => {
     delete missing.days.hart['2026-11-10'];
     const missingResult = findSwaps(profile, missing, stage2Settings({ maxChain: 2 }), stage2Request('rowan', ['2026-11-10']));
     expect(missingResult.ruledOut.find(row => row.staffId === 'hart')).toMatchObject({
-      reason: "Their week isn't imported",
+      reason: "Their week isn't imported on 2026-11-10",
     });
-    expect(missingResult.ruledOut.find(row => row.staffId === 'moss')?.reason).toBe('Not on the rota then');
+    expect(missingResult.ruledOut.find(row => row.staffId === 'moss')?.reason).toBe('Not on the rota then on 2026-11-10');
     expect(displayRuledOutReason("Their week isn't imported")).toBe("Their week isn't imported");
 
     const html = renderToStaticMarkup(
@@ -126,9 +126,8 @@ describe('Stage A independent: not on the rota then (decision 8)', () => {
         changeAnswers={() => undefined}
       />,
     );
-    expect(html).toContain('2 people not on the rota then');
-    expect(html).not.toMatch(/Dr Hart[\s\S]*Not on the rota then/);
-    expect(html).not.toMatch(/Dr Moss[\s\S]*Not on the rota then/);
+    expect(html).toMatch(/Dr Hart[\s\S]*Not on the rota on Tue 10 Nov/);
+    expect(html).toMatch(/Dr Moss[\s\S]*Not on the rota on Tue 10 Nov/);
 
     const missingHtml = renderToStaticMarkup(
       <Results
@@ -148,8 +147,8 @@ describe('Stage A independent: not on the rota then (decision 8)', () => {
         changeAnswers={() => undefined}
       />,
     );
-    expect(missingHtml).toContain('1 person not on the rota then');
-    expect(missingHtml).toMatch(/Their week isn(?:'|&#x27;)t imported/);
+    expect(missingHtml).not.toContain('person not on the rota then');
+    expect(missingHtml).toMatch(/Their week isn(?:'|&#x27;)t imported on Tue 10 Nov/);
     expect(missingHtml).toContain('Dr Hart');
   });
 });

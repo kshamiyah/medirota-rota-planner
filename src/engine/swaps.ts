@@ -1,7 +1,7 @@
 import { addDays, dateRange, matchesDay, shiftHours, weekday } from './calendar';
 import { activeRules } from './semantics';
 import { validate, type Violation } from './validate';
-import { swapStrainLines } from './strain';
+import { combinedSwapStrainLines, combinedSwapStrainScore, swapStrainLines } from './strain';
 import type { Assignment, ISODate, Profile, RotaProblem, Rule, ShiftType, Weekday } from './types';
 
 export type DayStatus = 'night' | 'longDay' | 'partShift' | 'dayJob' | 'leave' | 'training' | 'zero' | 'available' | 'notAvailable' | 'blank';
@@ -112,6 +112,10 @@ export interface SwapRequest {
   askStaffIds?: string[];
   /** Optional wall-clock search budget. Omitted means the historical unlimited search. */
   deadlineMs?: number;
+  /** Internal guard for the bounded second-step search. */
+  skipTwoStepSearch?: boolean;
+  /** Enable the extra search pass for interactive Find swaps callers. */
+  includeTwoStepPlans?: boolean;
 }
 
 export type ReturnWindow =
@@ -180,6 +184,8 @@ export interface SwapPlan {
   cleared: SwapUnit[];
   remaining: SwapUnit[];
   warnings: { date: ISODate; doctors: number; minimum: number }[];
+  /** Softer department guidance that a plan would pass. */
+  notes?: string[];
   alerts?: SwapAlert[];
   /** Colleagues who take a long day instead of attending training. */
   missedTraining?: { staffId: string; date: ISODate }[];
@@ -197,6 +203,10 @@ export interface SwapPlan {
   blockLength?: number;
   /** Every person in this plan was selected in "These people first". */
   chosenPeople?: boolean;
+  /** The colleague's own shift is moved first to make this option possible. */
+  twoStep?: boolean;
+  /** Two-step plans: the colleague's own shifts and who covers them, done before the swap itself. Also listed in movedShifts. */
+  firstStep?: MovedShift[];
 }
 
 export interface RuledOut {
@@ -214,6 +224,8 @@ export interface SwapResult {
   requestAsLeave: { date: ISODate; activity: string }[];
   extraShiftsToHandBack: { date: ISODate; activity: string }[];
   plans: SwapPlan[];
+  /** Additional one-step plans discovered by the bounded second pass. */
+  twoStepPlans?: SwapPlan[];
   ruledOut: RuledOut[];
   leaveWarnings: { date: ISODate; doctors: number; minimum: number }[];
   /** Dates already below X on the rota before the requester's leave. */
@@ -227,6 +239,33 @@ export interface SwapResult {
   truncated: boolean;
   stoppedEarly?: 'time';
   notCheckedYet?: { unit: SwapUnit; staffId: string }[];
+}
+
+/** Human-readable reason when a chain cannot balance its long days or nights. */
+export function payBackFailureReason(profile: Profile, staffId: string, longDays: number, nights: number): string {
+  const name = profile.staff.find(person => person.id === staffId)?.name ?? 'This doctor';
+  if (nights) return `${name}: nights must be exchanged like for like`;
+  const count = Math.abs(longDays);
+  return `${name}: no long days to pay back ${count} long ${count === 1 ? 'day' : 'days'}`;
+}
+
+export interface CheckTogetherInput {
+  requesterId: string;
+  leaveDates: ISODate[];
+  leaveType: 'annual' | 'study';
+  plans: SwapPlan[];
+  /** How each plan is named in "Can't do both" lines, such as "S1-2". Defaults to "option 1", "option 2". */
+  labels?: string[];
+}
+
+export interface CheckTogetherResult {
+  verdict: 'Work together' | 'Work together, with alerts' | "Can't do all of these";
+  conflicts: string[];
+  strain: string[];
+  strainScore?: 'Low' | 'Medium' | 'High';
+  strainLine?: string;
+  alerts: string[];
+  staffing: string[];
 }
 
 export interface SwapDateClassification {
@@ -314,9 +353,9 @@ function addedViolations(violations: Violation[], before: ViolationBaseline, pro
   return added;
 }
 
-function violationDisposition(violation: Violation, profile: Profile): 'ignore' | 'alert' | 'reject' {
+function violationDisposition(violation: Violation, profile: Profile): 'ignore' | 'alert' | 'note' | 'reject' {
   const rule = profile.rules.find(entry => entry.id === violation.ruleId);
-  if (rule?.type === 'weekendFrequency') return rule.hard ? 'alert' : 'reject';
+  if (rule?.type === 'weekendFrequency') return rule.hard ? 'alert' : 'note';
   if (rule?.hard && (rule.type === 'minRest' || rule.type === 'restAfterRun' || rule.type === 'restAfterBlock' ||
     rule.type === 'maxHours' || rule.type === 'maxConsecutive' || rule.type === 'minBlock' ||
     (rule.type === 'count' && !!rule.perWeekAverage))) return 'alert';
@@ -436,7 +475,7 @@ function makeValidationContext(profile: Profile, snapshot: RotaSnapshot, setting
   for (const [staffId, days] of Object.entries(snapshot.days)) for (const [date, day] of Object.entries(days)) {
     if (!importedDateSet.has(date)) continue;
     if (day.status === 'zero') unavailable.push({ staffId, date, kind: 'nonWorking', reason: 'Zero Day' });
-    else if (day.status === 'leave' && !(request.payBackOnOwnLeave && staffId === request.staffId && !request.leaveDates.includes(date))) unavailable.push({ staffId, date, kind: 'leave', reason: 'Leave' });
+    else if (day.status === 'leave') unavailable.push({ staffId, date, kind: 'leave', reason: 'Leave' });
     else if (day.status === 'training') unavailable.push({ staffId, date, kind: 'other', reason: 'Training' });
     else if (day.status === 'notAvailable') unavailable.push({ staffId, date, kind: 'other', reason: 'Not available' });
 
@@ -452,7 +491,7 @@ function makeValidationContext(profile: Profile, snapshot: RotaSnapshot, setting
       workingDates.set(date, set);
     }
   }
-  if (snapshot.unavailability?.length) unavailable.push(...snapshot.unavailability.filter(item => !(request.payBackOnOwnLeave && item.staffId === request.staffId && item.kind === 'leave' && !request.leaveDates.includes(item.date))));
+  if (snapshot.unavailability?.length) unavailable.push(...snapshot.unavailability);
 
   const mkRecord = (staffId: string, dates: ISODate[], kind: UnitKind, activity: string): UnitRecord | undefined => {
     const assignments = dates.map(date => descriptors.get(`${staffId}|${date}`)).filter((a): a is Assignment => !!a);
@@ -524,13 +563,6 @@ export function snapshotAssignments(profile: Profile, snapshot: RotaSnapshot, da
   return { profile: workingProfile, assignments };
 }
 
-function weekInPost(snapshot: RotaSnapshot, staffId: string, date: ISODate): boolean {
-  const start = addDays(date, -weekday(date));
-  if (!snapshot.importedAt[start]) return false;
-  const days = snapshot.days[staffId] ?? {};
-  return dateRange(start, addDays(start, 6)).some(d => (days[d]?.status ?? 'blank') !== 'blank');
-}
-
 function excludedOnDate(staffId: string, date: ISODate, settings: SwapSettings, request: SwapRequest, profile?: Profile): boolean {
   if (staffId !== request.staffId && profile?.staff.find(person => person.id === staffId)?.locum) return true;
   if (request.excludeStaffIds?.includes(staffId)) return true;
@@ -554,17 +586,29 @@ function offReason(staffId: string, unit: SwapUnit, snapshot: RotaSnapshot, sett
   if (request && staffId === request.staffId) {
     const unavailableDates = new Set([...(request.leaveDates ?? []), ...(request.cantWorkDates ?? [])]);
     if (unit.dates.some(date => unavailableDates.has(date))) return 'The return shift falls on a leave or can’t-work date.';
+    const snapshotReason = unit.dates.map(date => {
+      const status = snapshot.days[staffId]?.[date]?.status;
+      if (status === 'leave') return `Leave on ${date}`;
+      if (status === 'training') return `Training on ${date}`;
+      if (status === 'notAvailable' || status === 'available') return `Unavailable on ${date}`;
+      return undefined;
+    }).find(Boolean);
+    if (snapshotReason) return snapshotReason;
+    if (unit.dates.some(date => snapshot.unavailability?.some(item => {
+        if (item.staffId !== staffId || item.date !== date) return false;
+        if (!item.shiftTypeIds?.length) return true;
+        const shiftId = profile?.shiftTypes.find(shift => shift.name === unit.activity || shift.id === unit.activity)?.id;
+        return !shiftId || item.shiftTypeIds.includes(shiftId);
+      }))) return 'The return shift falls on a leave or unavailable date.';
   }
   for (const date of unit.dates) {
     if (request && excludedOnDate(staffId, date, settings, request, profile)) return 'This doctor is excluded.';
     if ((settings.regularDaysOff[staffId] ?? []).includes(weekday(date))) return 'This is a confirmed regular day off.';
     const day = snapshot.days[staffId]?.[date];
     if (day?.status === 'training' && allowTraining && request && staffId !== request.staffId && unit.kind === 'longDay') continue;
-    if (day?.status === 'leave' && request?.payBackOnOwnLeave && staffId === request.staffId) continue;
     if (day?.status === 'zero') {
       continue;
     }
-    if (day?.status === 'blank' && settings.bankHolidays.includes(date) && weekInPost(snapshot, staffId, date)) continue;
     return day?.status === 'blank' ? 'A blank day is not off.' : `The doctor is not off (${day?.status ?? 'not imported'}).`;
   }
   return undefined;
@@ -574,6 +618,12 @@ function receiveReason(staffId: string, unit: SwapUnit, snapshot: RotaSnapshot, 
   // The requester's return shift must be tomorrow or later, never today.
   if (staffId === request.staffId && unit.dates.some(date => date <= request.today)) {
     return 'The return shift must be after today.';
+  }
+  // Night blocks can be passed alongside existing day work, but that must not
+  // bypass the requester's explicit leave or cannot-work dates.
+  if (staffId === request.staffId) {
+    const unavailable = new Set([...(request.leaveDates ?? []), ...(request.cantWorkDates ?? [])]);
+    if (unit.dates.some(date => unavailable.has(date))) return 'The return shift falls on a leave or can’t-work date.';
   }
   if (unit.kind !== 'nightBlock') return offReason(staffId, unit, snapshot, settings, request, true, profile);
   for (const date of unit.dates) {
@@ -590,11 +640,10 @@ function plainRuledOutReason(staffId: string, unit: SwapUnit, snapshot: RotaSnap
   for (const date of unit.dates) {
     if ((settings.regularDaysOff[staffId] ?? []).includes(weekday(date))) return { reason: `Confirmed regular day off on ${date}`, group: 'other' };
     const day = snapshot.days[staffId]?.[date];
-    if (!day) return { reason: "Their week isn't imported", group: 'notOnRota' };
+    if (!day) return { reason: `Their week isn't imported on ${date}`, group: 'notOnRota' };
     const status = day.status;
     if (status === 'zero' || (status === 'training' && staffId !== request.staffId && unit.kind === 'longDay')) continue;
-    if (status === 'blank' && settings.bankHolidays.includes(date) && weekInPost(snapshot, staffId, date)) continue;
-    if (status === 'blank') return { reason: Object.hasOwn(snapshot.importedAt, addDays(date, -weekday(date))) ? 'Not on the rota then' : "Their week isn't imported", group: 'notOnRota' };
+    if (status === 'blank') return { reason: Object.hasOwn(snapshot.importedAt, addDays(date, -weekday(date))) ? `Not on the rota then on ${date}` : `Their week isn't imported on ${date}`, group: 'notOnRota' };
     if (unit.kind === 'nightBlock' && (status === 'dayJob' || status === 'longDay')) continue;
     if (status === 'dayJob' || status === 'longDay' || status === 'night' || status === 'partShift') {
       return { reason: `Working ${day?.activity || (status === 'longDay' ? 'a long day' : status === 'night' ? 'nights' : 'a day shift')} on ${date}`, group: 'working' };
@@ -612,18 +661,26 @@ export function classifySwapDates(snapshot: RotaSnapshot, settings: SwapSettings
   const result: SwapDateClassification = { clashes: [], sortByHand: [], requestAsLeave: [], extraShiftsToHandBack: [] };
   const importedWeeks = new Set(Object.keys(snapshot.importedAt));
   const leaveDates = [...new Set(request.leaveDates)].filter(date => date >= request.today).sort();
+  const days = snapshot.days[request.staffId] ?? {};
+  /** Shifts moved by a swap must be after today, so a night run that includes today can only be sorted out by hand. */
+  const nightRunIncludesToday = (date: ISODate) => {
+    for (let current = date; current >= request.today && days[current]?.status === 'night'; current = addDays(current, -1)) if (current === request.today) return true;
+    return false;
+  };
   for (const date of leaveDates) {
     if (!importedWeeks.has(addDays(date, -weekday(date)))) continue;
-    const day = snapshot.days[request.staffId]?.[date];
+    const day = days[date];
     if (!day) continue;
     const activity = day.activity ?? '';
     if (day.extra) { result.extraShiftsToHandBack.push({ date, activity }); continue; }
-    if (day.status === 'night') result.clashes.push({ date, kind: 'nightBlock', activity });
+    if ((day.status === 'longDay' && date === request.today) || (day.status === 'night' && nightRunIncludesToday(date))) result.sortByHand.push({ date, activity });
+    else if (day.status === 'night') result.clashes.push({ date, kind: 'nightBlock', activity });
     else if (day.status === 'longDay') result.clashes.push({ date, kind: 'longDay', activity });
     else if (day.status === 'partShift') result.sortByHand.push({ date, activity });
-    else if (day.status === 'dayJob') {
+    else if (day.status === 'dayJob' && !snapshot.unavailability?.some(item => item.staffId === request.staffId && item.date === date)) {
       const weekendDay = (weekday(date) >= 5 || settings.bankHolidays.includes(date)) && settings.weekendDayActivities.includes(activity);
-      if (weekendDay || request.includeNormalDays) result.clashes.push({ date, kind: 'dayShift', activity });
+      if ((weekendDay || request.includeNormalDays) && date === request.today) result.sortByHand.push({ date, activity });
+      else if (weekendDay || request.includeNormalDays) result.clashes.push({ date, kind: 'dayShift', activity });
       else result.requestAsLeave.push({ date, activity });
     }
   }
@@ -689,10 +746,14 @@ function nightPackageForChain(
           activity: day?.activity ?? '', dates: [checked.date], dayType: dayType(checked.date, new Set(settings.bankHolidays)), hours: 0,
         };
         const cantWork = blockOwner.staffId === request.staffId && request.cantWorkDates?.includes(checked.date);
-        const ownerFree = (!cantWork || kind === 'dayJob') && !ownerReceives.has(checked.date) && (ownerGives.has(checked.date) || (cantWork && kind === 'dayJob') || !offReason(blockOwner.staffId, restUnit, snapshot, settings, request, false, profile));
+        const existingAbsence = blockOwner.staffId === request.staffId && (
+          ['leave', 'training', 'notAvailable', 'available'].includes(snapshot.days[blockOwner.staffId]?.[checked.date]?.status ?? '') ||
+          snapshot.unavailability?.some(item => item.staffId === blockOwner.staffId && item.date === checked.date)
+        );
+        const ownerFree = !existingAbsence && (!cantWork || kind === 'dayJob') && !ownerReceives.has(checked.date) && (ownerGives.has(checked.date) || (cantWork && kind === 'dayJob') || !offReason(blockOwner.staffId, restUnit, snapshot, settings, request, false, profile));
         if (ownerFree) {
           outcome.movedShifts.push({ fromStaffId: receiver.staffId, toStaffId: blockOwner.staffId, date: checked.date, activity: day?.activity ?? '', kind });
-          if (blockOwner.staffId === request.staffId && (request.leaveDates.includes(checked.date) || (cantWork && kind === 'dayJob'))) {
+          if (blockOwner.staffId === request.staffId && (request.leaveDates.includes(checked.date) || (cantWork && kind === 'dayJob' && !existingAbsence))) {
             const item = { date: checked.date, activity: day?.activity ?? '' };
             if (kind === 'dayJob') outcome.leaveRequests.push(item);
             else outcome.toArrange.push(item);
@@ -1044,6 +1105,7 @@ function comparePlans(a: SwapPlan, b: SwapPlan, returnPattern: NonNullable<SwapR
     (a.toArrange?.length ?? 0) - (b.toArrange?.length ?? 0) ||
     Number(a.chains.some(chain => chain.sameDay) || !!a.missedTraining?.length) - Number(b.chains.some(chain => chain.sameDay) || !!b.missedTraining?.length) ||
     a.shiftsMoved - b.shiftsMoved ||
+    (a.leaveRequests?.length ?? 0) - (b.leaveRequests?.length ?? 0) ||
     returnPatternRank(a, returnPattern) - returnPatternRank(b, returnPattern) ||
     returnDayTypeRank(a, returnDayType, bankHolidays) - returnDayTypeRank(b, returnDayType, bankHolidays) ||
     a.warnings.length - b.warnings.length ||
@@ -1136,7 +1198,7 @@ export function findSwaps(profile: Profile, snapshot: RotaSnapshot, settings: Sw
   result.extraShiftsToHandBack = classification.extraShiftsToHandBack;
   for (const item of classification.clashes) {
     const unit = byDate.get(`${request.staffId}|${item.date}|${item.kind}`);
-    if (unit && unit.dates.every(date => date >= today) && !clashIds.has(unitId(unit))) { result.clashes.push(unit); clashIds.add(unitId(unit)); }
+    if (unit && unit.dates.every(date => date > today) && !clashIds.has(unitId(unit))) { result.clashes.push(unit); clashIds.add(unitId(unit)); }
   }
   result.clashes.sort((a, b) => a.dates[0].localeCompare(b.dates[0]) || a.staffId.localeCompare(b.staffId));
   result.sortByHand.sort((a, b) => a.date.localeCompare(b.date));
@@ -1149,7 +1211,9 @@ export function findSwaps(profile: Profile, snapshot: RotaSnapshot, settings: Sw
 
   const startUnit = (unit: SwapUnit) => recordsById.get(unitId(unit))!;
   const profileStaff = new Set(profile.staff.map(staff => staff.id));
-  const futureRecords = [...recordsById.values()].filter(record => profileStaff.has(record.unit.staffId) && record.unit.dates.every(date => date >= today && isImportedDate(date)));
+  // Every shift that moves, including a colleague-to-colleague step, must be
+  // dated after today and have an imported rota day.
+  const futureRecords = [...recordsById.values()].filter(record => profileStaff.has(record.unit.staffId) && record.unit.dates.every(date => date > today && isImportedDate(date)));
   const validationContext: ValidationContext = {
     ...context,
     // Handed-back extras are still physical work for cover, but don't count
@@ -1160,6 +1224,11 @@ export function findSwaps(profile: Profile, snapshot: RotaSnapshot, settings: Sw
   const baselineProblem = { ...validationProblem, unavailability: relevantAvailability(context, baselineAssignments) };
   const baselineFull = validate(baselineProblem, baselineAssignments, { skipFairness: true });
   const baselineFullCounts = violationCounts(baselineFull.violations, context.profile);
+  const baselineSoftCounts = new Map<string, number>();
+  for (const item of baselineFull.soft) {
+    const key = `${item.ruleId}|${item.staffId}|${item.period ?? ''}|${item.detail}|${item.shortfall}`;
+    baselineSoftCounts.set(key, (baselineSoftCounts.get(key) ?? 0) + 1);
+  }
   progress('Preparing swaps');
 
   const validationReason = new Map<string, string>();
@@ -1187,6 +1256,7 @@ export function findSwaps(profile: Profile, snapshot: RotaSnapshot, settings: Sw
   const staffValidationCache = new Map<string, { ok: boolean; reason?: string }>();
   const validateStaffMovements = (chains: SwapChain[]): { ok: boolean; reason?: string } => {
     const packageResult = nightPackageForChains(chains, snapshot, settings, request, profile);
+    if (packageResult.movedShifts.some(move => move.date <= today)) return { ok: false, reason: 'A moved shift is on or before today.' };
     if (packageResult.rejectReason) return { ok: false, reason: packageResult.rejectReason };
     if (nightPackageConflict(chains, packageResult.movedShifts)) return { ok: false, reason: 'A rest-day shift is already moving in this plan.' };
     const movements = new Map<string, { gives: UnitRecord[]; receives: UnitRecord[] }>();
@@ -1270,7 +1340,7 @@ export function findSwaps(profile: Profile, snapshot: RotaSnapshot, settings: Sw
     let candidates: PayBackShift[][] = [[]];
     for (const pair of pairs) {
       const available = Object.entries(snapshot.days[pair.fromStaffId] ?? {}).filter(([date, day]) => {
-        if (day.status !== 'longDay' || (today && date < today) || occupied.has(`${pair.fromStaffId}|${date}`)) return false;
+        if (day.status !== 'longDay' || (today && date <= today) || occupied.has(`${pair.fromStaffId}|${date}`)) return false;
         const unit: SwapUnit = { kind: 'longDay', staffId: pair.fromStaffId, activity: day.activity ?? '', dates: [date], dayType: dayType(date, bankHolidays), hours: 0 };
         if (!isImportedDate(date) || (pair.toStaffId === request.staffId && !requesterReturnAllowed(unit, request))) return false;
         return !offReason(pair.toStaffId, unit, snapshot, settings, request, false, profile);
@@ -1423,7 +1493,7 @@ export function findSwaps(profile: Profile, snapshot: RotaSnapshot, settings: Sw
     if (candidatePlanKeys.has(signature)) return;
     candidatePlanKeys.add(signature);
     const packageResult = nightPackageForChains(picked, snapshot, settings, request, profile);
-    if (packageResult.rejectReason || nightPackageConflict(picked, packageResult.movedShifts)) return;
+    if (packageResult.rejectReason || packageResult.movedShifts.some(move => move.date <= today) || nightPackageConflict(picked, packageResult.movedShifts)) return;
     const people = new Set(picked.flatMap(chain => chain.links.slice(1).map(link => link.staffId)));
     const sameDayLeave = picked.filter(chain => chain.sameDay).map(chain => ({ date: chain.links[1].gives.dates[0], activity: chain.links[1].gives.activity }));
     const missedTraining = picked.flatMap(chain => chain.links.flatMap((link, index) => {
@@ -1443,13 +1513,6 @@ export function findSwaps(profile: Profile, snapshot: RotaSnapshot, settings: Sw
       ...(packageResult.toArrange.length ? { toArrange: packageResult.toArrange } : {}),
       ...(preferChosen && planUsesChosen({ chains: picked }) ? { chosenPeople: true } : {}),
     };
-    if (request.payBackOnOwnLeave) {
-      const received = picked.flatMap(chain => chain.links.flatMap((link, index) =>
-        chain.links[(index + 1) % chain.links.length].staffId === request.staffId && !(chain.sameDay && index === 1) ? link.gives.dates : []));
-      received.push(...packageResult.movedShifts.filter(move => move.toStaffId === request.staffId).map(move => move.date));
-      const usesOwnLeave = [...new Set(received.filter(date => !request.leaveDates.includes(date) && (snapshot.days[request.staffId]?.[date]?.status === 'leave' || snapshot.unavailability?.some(item => item.staffId === request.staffId && item.date === date && item.kind === 'leave'))))].sort();
-      if (usesOwnLeave.length) plan.usesOwnLeave = usesOwnLeave;
-    }
     const blockLength = blockLengthForPlan(plan, request);
     if (blockLength) {
       plan.blockLength = blockLength;
@@ -1462,7 +1525,7 @@ export function findSwaps(profile: Profile, snapshot: RotaSnapshot, settings: Sw
       const staffId = short?.[0] ?? request.staffId;
       const longDays = short?.[1].longDays ?? 0;
       const nights = short?.[1].nights ?? 0;
-      const reason = nights ? `${staffId}: nights must be exchanged like for like` : `${staffId}: no long days to pay back ${Math.abs(longDays)} long days`;
+      const reason = payBackFailureReason(profile, staffId, longDays, nights);
       result.ruledOut.push({ unit: picked[0].links[0].gives, staffId, reason, group: 'other' });
       return;
     }
@@ -1636,6 +1699,21 @@ export function findSwaps(profile: Profile, snapshot: RotaSnapshot, settings: Sw
       };
     });
     const allAlerts = [...packageResult.alerts, ...alerts];
+    const seenSoftCounts = new Map<string, number>();
+    const softNotes = full.soft.filter(item => {
+      const rule = profile.rules.find(entry => entry.id === item.ruleId);
+      if (rule?.type !== 'weekendFrequency') return false;
+      const key = `${item.ruleId}|${item.staffId}|${item.period ?? ''}|${item.detail}|${item.shortfall}`;
+      const count = seenSoftCounts.get(key) ?? 0;
+      seenSoftCounts.set(key, count + 1);
+      return count >= (baselineSoftCounts.get(key) ?? 0);
+    }).map(item => {
+      const person = profile.staff.find(staff => staff.id === item.staffId)?.name;
+      const iso = item.detail.match(/\d{4}-\d{2}-\d{2}/)?.[0];
+      const date = iso ? togetherDate(iso) : 'this period';
+      return `Weekend aim: ${person ? `${person} ` : ''}would pass the soft weekend target on ${date}.`;
+    });
+    if (softNotes.length) plan.notes = softNotes;
     if (allAlerts.length) plan.alerts = allAlerts;
     else delete plan.alerts;
     if (request.noAlertsOnly && allAlerts.length) continue;
@@ -1711,6 +1789,7 @@ export function findSwaps(profile: Profile, snapshot: RotaSnapshot, settings: Sw
   if (timedOut || timeExpired()) result.stoppedEarly = 'time';
   for (const plan of result.plans) for (const chain of plan.chains) for (const link of chain.links.slice(1)) globallyUsedChainKeys.add(`${unitId(chain.links[0].gives)}|${link.staffId}`);
   const allStaff = profile.staff.filter(staff => staff.id !== request.staffId && !staff.locum && (request.askMode !== 'only' || (request.askStaffIds ?? []).includes(staff.id)));
+  const staffingOnClashDay = (reason: string) => /would leave \d+ of \d+ working|skill mix|qualified cover/i.test(reason);
   const notCheckedYet: { unit: SwapUnit; staffId: string }[] = [];
   for (const clash of result.clashes) for (const staff of allStaff) {
     const id = `${unitId(clash)}|${staff.id}`;
@@ -1719,16 +1798,313 @@ export function findSwaps(profile: Profile, snapshot: RotaSnapshot, settings: Sw
     const plain = plainRuledOutReason(staff.id, clash, snapshot, settings, request, profile);
     const sameDayCandidate = clash.kind === 'longDay' && clash.dayType === 'weekday' && clash.dates.length === 1 && snapshot.days[staff.id]?.[clash.dates[0]]?.status === 'dayJob' &&
       snapshot.days[staff.id]?.[clash.dates[0]]?.sessions?.includes('am') && snapshot.days[staff.id]?.[clash.dates[0]]?.sessions?.includes('pm');
+    const validationFailure = validationReason.get(id);
+    const validationDay = clash.dates.find(date => snapshot.days[staff.id]?.[date]?.status === 'training');
+    const validationIsTraining = /^The doctor is not off \(training\)\.?$/i.test(validationFailure ?? '');
+    const cleanedValidation = validationIsTraining && validationDay ? `Training on ${validationDay}` : validationFailure;
     const reason = planLimitedChainKeys.has(id)
       ? { group: 'other' as const, reason: "A valid swap exists but wasn't shown because of the plan limit." }
-      : sameDayCandidate && plain?.group === 'working' && validationReason.has(id)
-        ? { group: 'working' as const, reason: validationReason.get(id)! }
-        : plain ?? { group: 'other' as const, reason: validationReason.get(id) ?? (cappedClashes.has(unitId(clash)) ? 'No valid chain found before the search limit.' : 'No compatible return shifts complete a valid chain.') };
+      // The colleague's own day on the requester's dates comes first; a chain failure can be about another person or date.
+      : plain && !(sameDayCandidate && plain.group === 'working' && cleanedValidation)
+        ? plain
+        : cleanedValidation
+          ? {
+            group: validationIsTraining && validationDay ? 'training' as const : staffingOnClashDay(cleanedValidation) ? 'working' as const : 'other' as const,
+            // Staffing reasons are about the requested day itself; others may be about another person or date in the chain.
+            reason: /\b\d{4}-\d{2}-\d{2}\b/.test(cleanedValidation) ? cleanedValidation
+              : staffingOnClashDay(cleanedValidation) ? `${cleanedValidation} on ${clash.dates.join(', ')}`
+                : `${cleanedValidation.replace(/\.$/, '')} (your shift on ${clash.dates.join(', ')})`,
+          }
+          : { group: 'other' as const, reason: cappedClashes.has(unitId(clash)) ? 'No valid chain found before the search limit.' : 'No compatible return shifts complete a valid chain.' };
     result.ruledOut.push({ unit: clash, staffId: staff.id, ...reason });
+  }
+  if (request.includeTwoStepPlans && !request.skipTwoStepSearch && result.clashes.length) {
+    const twoStepStarted = Date.now();
+    const remainingSearchBudget = request.deadlineMs == null ? 1_500 : Math.max(0, request.deadlineMs - (twoStepStarted - searchStarted));
+    const twoStepBudget = request.deadlineMs == null ? 1_500 : Math.min(Math.floor(request.deadlineMs * 0.25), remainingSearchBudget);
+    const twoStepPlans: SwapPlan[] = [];
+    const planTarget = ([2, 3, 4] as const).reduce((total, size) => total + Math.max(0, Math.floor(request.planLimits?.[size] ?? FIRST_PAGE_PLANS_PER_SIZE[size])), 0);
+    const tried = new Set<string>();
+    const returnDayPreference = request.returnDayType ?? settings.returnDayType ?? 'noPreference';
+    const askAllowed = (staffId: string) => request.askMode !== 'only' || (request.askStaffIds ?? []).includes(staffId);
+    const ownLongDay = (staffId: string, date: ISODate) => {
+      const day = snapshot.days[staffId]?.[date];
+      return day?.status === 'longDay' && !day.extra ? day : undefined;
+    };
+    const firstStepAllowed = (staffId: string, date: ISODate) => date > today && isImportedDate(date) && !excludedOnDate(staffId, date, settings, request, profile) &&
+      !(settings.regularDaysOff[staffId] ?? []).includes(weekday(date)) &&
+      !snapshot.unavailability?.some(item => item.staffId === staffId && item.date === date && (item.kind === 'leave' || item.kind === 'other'));
+    /** The colleague's own long days on the dates of the requester's shift. */
+    const firstStepDates = (clash: SwapUnit, staffId: string): ISODate[] => {
+      if (clash.kind !== 'nightBlock' && !(clash.kind === 'longDay' && clash.dates.length === 1)) return [];
+      const dates = clash.dates.filter(date => ownLongDay(staffId, date));
+      return dates.every(date => firstStepAllowed(staffId, date)) ? dates : [];
+    };
+    /** Night blocks only: the colleague's day jobs on the mandatory rest days either side of the block that the night package cannot pass to the requester. */
+    const dayJobFirstStepDates = (clash: SwapUnit, staffId: string): ISODate[] => {
+      if (clash.kind !== 'nightBlock') return [];
+      const sorted = [...clash.dates].sort();
+      const dates = [addDays(sorted[0], -1), addDays(sorted.at(-1)!, 1)].filter(date => {
+        const day = snapshot.days[staffId]?.[date];
+        if (day?.status !== 'dayJob' || day.extra || clash.dates.includes(date)) return false;
+        const restUnit: SwapUnit = { kind: 'dayShift', staffId: request.staffId, activity: day.activity ?? '', dates: [date], dayType: dayType(date, bankHolidays), hours: 0 };
+        return !request.cantWorkDates?.includes(date) && !!offReason(request.staffId, restUnit, snapshot, settings, request, false, profile);
+      });
+      return dates.every(date => firstStepAllowed(staffId, date)) ? dates : [];
+    };
+    const longDayUnit = (staffId: string, date: ISODate, activity = ''): SwapUnit => ({ kind: 'longDay', staffId, activity, dates: [date], dayType: dayType(date, bankHolidays), hours: 0 });
+    /** Same rules as any pay-back the requester works: after today, imported, off that day, not leave or can't-work, inside the return window and day-type preference. */
+    const requesterCanWork = (date: ISODate) => date > today && isImportedDate(date) &&
+      !offReason(request.staffId, longDayUnit(request.staffId, date), snapshot, settings, request, false, profile) &&
+      requesterReturnAllowed(longDayUnit(request.staffId, date), request) &&
+      (returnDayPreference === 'noPreference' || (returnDayPreference === 'weekdays' ? weekday(date) < 5 && !bankHolidays.has(date) : weekday(date) >= 5 || bankHolidays.has(date)));
+    const finishBalanced = (stepPlan: SwapPlan) => payBackVariants(stepPlan).map(shifts => ({
+      ...stepPlan,
+      shiftsMoved: stepPlan.shiftsMoved + shifts.length,
+      ...(shifts.length ? { payBackShifts: [...(stepPlan.payBackShifts ?? []), ...shifts] } : {}),
+    })).filter(plan => [...plan.chains.flatMap(chain => chain.links.flatMap(link => link.gives.dates)), ...(plan.movedShifts ?? []).map(move => move.date), ...(plan.payBackShifts ?? []).map(move => move.date)].every(date => date > today) &&
+      ![...swapBalance(plan, request.staffId).values()].some(balance => balance.longDays !== 0 || balance.nights !== 0));
+    const blocked = result.clashes.flatMap(clash => allStaff
+      .filter(staff => !globallyUsedChainKeys.has(`${unitId(clash)}|${staff.id}`) && result.ruledOut.some(item => item.staffId === staff.id && unitId(item.unit) === unitId(clash)))
+      .map(staff => ({ clash, staffId: staff.id, longDays: firstStepDates(clash, staff.id), dayJobs: dayJobFirstStepDates(clash, staff.id) })));
+    // Long-day first steps keep their order and time budget; day-job first steps come after them.
+    const candidates = [...blocked.filter(item => item.longDays.length), ...blocked.filter(item => !item.longDays.length && item.dayJobs.length)]
+      .map(item => ({ clash: item.clash, staffId: item.staffId, dates: [...item.longDays, ...item.dayJobs].sort() }));
+    for (const { clash, staffId: colleagueId, dates } of candidates) {
+      if (Date.now() - twoStepStarted >= twoStepBudget || twoStepPlans.length >= planTarget) break;
+      const key = `${unitId(clash)}|${colleagueId}`;
+      if (tried.has(key)) continue;
+      tried.add(key);
+      const shadowDays = { ...snapshot.days[colleagueId] };
+      for (const date of dates) shadowDays[date] = { status: 'zero', activity: 'Zero Day', sessions: [] };
+      const shadow: RotaSnapshot = { ...snapshot, days: { ...snapshot.days, [colleagueId]: shadowDays } };
+      const remaining = Math.max(1, Math.min(twoStepBudget - (Date.now() - twoStepStarted), request.deadlineMs == null ? twoStepBudget : request.deadlineMs - (Date.now() - searchStarted)));
+      // Only this colleague can take the requester's shift in the second step; everyone else is ruled out by the same settings.
+      const secondPass = findSwaps(profile, shadow, settings, { ...request, askMode: 'only', askStaffIds: [colleagueId], skipTwoStepSearch: true, includeTwoStepPlans: false, deadlineMs: remaining });
+      const basePlan = secondPass.plans.find(plan => !plan.remaining.length && plan.chains.some(chain => unitId(chain.links[0].gives) === unitId(clash) && chain.links[1]?.staffId === colleagueId));
+      if (!basePlan) continue;
+      const packageAlerts = nightPackageForChains(basePlan.chains, shadow, settings, request, profile).alerts;
+      /** Third colleagues already tried for a day job, so a rejected plan can try the next one free that day. */
+      const skippedThirds = new Set<string>();
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const busy = new Set([
+          ...basePlan.chains.flatMap(chain => chain.links.flatMap((link, index) => [...link.gives.dates.map(date => `${link.staffId}|${date}`), ...link.gives.dates.map(date => `${chain.links[(index + 1) % chain.links.length].staffId}|${date}`)])),
+          ...[...(basePlan.movedShifts ?? []), ...(basePlan.payBackShifts ?? [])].flatMap(move => [`${move.fromStaffId}|${move.date}`, `${move.toStaffId}|${move.date}`]),
+        ]);
+        const firstStep: MovedShift[] = [];
+        const repays: PayBackShift[] = [];
+        const leaveRequests: { date: ISODate; activity: string }[] = [];
+        for (const date of dates) {
+          const dayJob = snapshot.days[colleagueId]?.[date]?.status === 'dayJob';
+          const activity = snapshot.days[colleagueId]?.[date]?.activity ?? (dayJob ? 'Day job' : 'Long day');
+          const kind = dayJob ? 'dayJob' as const : 'longDay' as const;
+          if (!busy.has(`${request.staffId}|${date}`) && requesterCanWork(date)) {
+            firstStep.push({ fromStaffId: colleagueId, toStaffId: request.staffId, date, activity, kind });
+            busy.add(`${request.staffId}|${date}`);
+            continue;
+          }
+          const thirds = profile.staff.filter(person => person.id !== request.staffId && person.id !== colleagueId && !person.locum && askAllowed(person.id) &&
+            !busy.has(`${person.id}|${date}`) && !skippedThirds.has(`${person.id}|${date}`) && !offReason(person.id, longDayUnit(person.id, date), snapshot, settings, request, false, profile));
+          if (request.askMode === 'prefer') thirds.sort((a, b) => Number(!(request.askStaffIds ?? []).includes(a.id)) - Number(!(request.askStaffIds ?? []).includes(b.id)));
+          let covered = false;
+          for (const third of thirds) {
+            // Day jobs are not counted in the balance, so a third colleague covers one without a pay-back, as in normal plans.
+            if (dayJob) {
+              firstStep.push({ fromStaffId: colleagueId, toStaffId: third.id, date, activity, kind });
+              busy.add(`${third.id}|${date}`);
+              covered = true;
+              break;
+            }
+            const repayDate = Object.keys(snapshot.days[third.id] ?? {})
+              .filter(candidate => ownLongDay(third.id, candidate) && !busy.has(`${third.id}|${candidate}`) && !busy.has(`${request.staffId}|${candidate}`) &&
+                !excludedOnDate(third.id, candidate, settings, request, profile) && requesterCanWork(candidate))
+              .sort((a, b) => isoDistance(a, date) - isoDistance(b, date) || a.localeCompare(b))[0];
+            if (!repayDate) continue;
+            firstStep.push({ fromStaffId: colleagueId, toStaffId: third.id, date, activity, kind });
+            repays.push({ fromStaffId: third.id, toStaffId: request.staffId, date: repayDate, activity: snapshot.days[third.id]?.[repayDate]?.activity ?? 'Long day' });
+            for (const busyKey of [`${third.id}|${date}`, `${third.id}|${repayDate}`, `${request.staffId}|${repayDate}`]) busy.add(busyKey);
+            covered = true;
+            break;
+          }
+          const requesterStatus = snapshot.days[request.staffId]?.[date]?.status;
+          const existingAbsence = ['leave', 'training', 'notAvailable', 'available'].includes(requesterStatus ?? '') || snapshot.unavailability?.some(item => item.staffId === request.staffId && item.date === date);
+          if (!covered && dayJob && request.leaveDates.includes(date) && !existingAbsence && !busy.has(`${request.staffId}|${date}`)) {
+            // As in a normal night plan, a day job passed to the requester on their own leave date is requested as leave.
+            firstStep.push({ fromStaffId: colleagueId, toStaffId: request.staffId, date, activity, kind });
+            leaveRequests.push({ date, activity });
+            busy.add(`${request.staffId}|${date}`);
+            covered = true;
+          }
+          if (!covered) break;
+        }
+        if (firstStep.length !== dates.length) break;
+        const stepPlan: SwapPlan = {
+          ...structuredClone(basePlan), twoStep: true, firstStep,
+          people: new Set([...basePlan.chains.flatMap(chain => chain.links.slice(1).map(link => link.staffId)), ...firstStep.map(move => move.toStaffId).filter(id => id !== request.staffId)]).size,
+          shiftsMoved: basePlan.shiftsMoved + firstStep.length + repays.length,
+          movedShifts: [...(basePlan.movedShifts ?? []), ...firstStep],
+          ...(repays.length || basePlan.payBackShifts?.length ? { payBackShifts: [...(basePlan.payBackShifts ?? []), ...repays] } : {}),
+          ...(leaveRequests.length ? { leaveRequests: [...(basePlan.leaveRequests ?? []), ...leaveRequests] } : {}),
+        };
+        let accepted = false;
+        for (const plan of finishBalanced(stepPlan)) {
+          const assessed = assessPlansTogether(profile, snapshot, settings, { requesterId: request.staffId, leaveDates: request.leaveDates, leaveType: request.leaveType, plans: [plan] });
+          if (assessed.conflicts.length || assessed.rejected.length) continue;
+          const alerts = [...packageAlerts, ...assessed.added.filter(alert => !packageAlerts.some(item => item.staffId === alert.staffId && item.date === alert.date && item.message === alert.message))];
+          if (request.noAlertsOnly && alerts.length) continue;
+          const checkedPlan: SwapPlan = { ...plan, warnings: assessed.warnings };
+          if (alerts.length) checkedPlan.alerts = alerts; else delete checkedPlan.alerts;
+          twoStepPlans.push(checkedPlan);
+          accepted = true;
+        }
+        const dayJobThirds = firstStep.filter(move => move.kind === 'dayJob' && move.toStaffId !== request.staffId);
+        if (accepted || !dayJobThirds.length) break;
+        for (const move of dayJobThirds) skippedThirds.add(`${move.toStaffId}|${move.date}`);
+      }
+    }
+    if (twoStepPlans.length) {
+      const unique = new Map<string, SwapPlan>();
+      for (const plan of twoStepPlans) unique.set(`${plan.chains.map(chain => chain.links.map(link => unitId(link.gives)).join('>')).join('|')}|${(plan.movedShifts ?? []).map(move => `${move.toStaffId}:${move.date}`).join('|')}`, plan);
+      result.twoStepPlans = [...unique.values()].sort((a, b) => rankPlans(a, b)).slice(0, planTarget);
+      const accepted = new Set(result.twoStepPlans.flatMap(plan => plan.chains.flatMap(chain => chain.links.slice(1).flatMap(link => chain.links[0].gives.dates.map(date => `${link.staffId}|${date}`)))));
+      result.ruledOut = result.ruledOut.filter(item => !item.unit.dates.some(date => accepted.has(`${item.staffId}|${date}`)));
+    }
   }
   if (notCheckedYet.length) result.notCheckedYet = notCheckedYet;
   result.limits = state.limits.size ? [...state.limits] : undefined;
   result.truncated = state.limits.size > 0;
   progress('Search complete', result.plans.length, result);
   return result;
+}
+
+const togetherDate = (date: ISODate) => new Date(`${date}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }).replace(',', '');
+const listWords = (values: string[]) => values.length < 3 ? values.join(' and ') : `${values.slice(0, -1).join(', ')} and ${values.at(-1)}`;
+function togetherDates(dates: ISODate[]): string {
+  const sorted = [...new Set(dates)].sort();
+  if (sorted.length > 1 && sorted.every((date, index) => index === 0 || addDays(sorted[index - 1], 1) === date)) return `${togetherDate(sorted[0])} to ${togetherDate(sorted.at(-1)!)}`;
+  return listWords(sorted.map(togetherDate));
+}
+
+/** Every shift a plan hands from one doctor to another; works is false when the receiver takes it as leave rather than working it. */
+interface PlanMove { owner: string; receiver: string; dates: ISODate[]; activity: string; kind: UnitKind; works: boolean }
+function planMoves(plan: SwapPlan, requesterId: string): PlanMove[] {
+  const takenAsLeave = new Set([...(plan.leaveRequests ?? []), ...(plan.toArrange ?? [])].map(item => item.date));
+  return [
+    ...plan.chains.flatMap(chain => chain.links.map((link, index) => ({ owner: link.staffId, receiver: chain.links[(index + 1) % chain.links.length].staffId, dates: link.gives.dates, activity: link.gives.activity, kind: link.gives.kind, works: !(chain.sameDay && index === 1) }))),
+    ...(plan.movedShifts ?? []).map(move => ({ owner: move.fromStaffId, receiver: move.toStaffId, dates: [move.date], activity: move.activity, kind: move.kind === 'dayJob' ? 'dayShift' as const : 'longDay' as const, works: !(move.toStaffId === requesterId && takenAsLeave.has(move.date)) })),
+    ...(plan.payBackShifts ?? []).map(move => ({ owner: move.fromStaffId, receiver: move.toStaffId, dates: [move.date], activity: move.activity, kind: 'longDay' as const, works: true })),
+  ];
+}
+function shiftWords(move: PlanMove): string {
+  const kind = move.kind === 'nightBlock' ? (move.dates.length > 1 ? 'nights' : 'night') : move.kind === 'longDay' ? 'long day' : 'day job';
+  const activity = move.activity.trim();
+  const named = !activity ? kind : move.kind === 'dayShift' || (move.kind === 'nightBlock' && /night/i.test(activity)) || (move.kind === 'longDay' && /long/i.test(activity)) ? activity : `${activity} ${kind}`;
+  return `${named} on ${togetherDates(move.dates)}`;
+}
+function givenWords(move: PlanMove): string {
+  if (move.kind === 'nightBlock') return move.dates.length > 1 ? `nights on ${togetherDates(move.dates)}` : `a night on ${togetherDate(move.dates[0])}`;
+  return `${move.kind === 'longDay' ? 'a long day' : 'a day job'} on ${togetherDates(move.dates)}`;
+}
+
+/** One plain line per real clash between chosen options: a shift moved by two options, or one person given two shifts on a day. */
+function togetherConflicts(profile: Profile, input: CheckTogetherInput): string[] {
+  const name = (id: string) => profile.staff.find(staff => staff.id === id)?.name ?? 'Doctor';
+  const label = (index: number) => input.labels?.[index] ?? `option ${index + 1}`;
+  const moves = input.plans.map(plan => planMoves(plan, input.requesterId));
+  const overlap = (a: ISODate[], b: ISODate[]) => a.some(date => b.includes(date));
+  const sameShift = (a: PlanMove, b: PlanMove) => a.owner === b.owner && overlap(a.dates, b.dates);
+  const lines: string[] = [];
+  for (let i = 0; i < moves.length; i++) for (let j = i + 1; j < moves.length; j++) {
+    const sharedHere = moves[i].filter(a => moves[j].some(b => sameShift(a, b)));
+    const sharedThere = moves[j].filter(b => moves[i].some(a => sameShift(a, b)));
+    // A shared swap moves the requester's shift and everything after it; name only the requester's shift then.
+    const yours = sharedHere.filter(move => move.owner === input.requesterId);
+    const named = [...new Map((yours.length ? yours : sharedHere).map(move => [`${move.owner}|${move.dates.join()}`, move])).values()];
+    if (named.length) lines.push(`Can't do both: ${label(i)} and ${label(j)} both move ${listWords(named.map(move => `${move.owner === input.requesterId ? 'your' : `${name(move.owner)}'s`} ${shiftWords(move)}`))}`);
+    const given = new Set<string>();
+    for (const a of moves[i]) for (const b of moves[j]) {
+      if (!a.works || !b.works || a.receiver !== b.receiver || !overlap(a.dates, b.dates) || sharedHere.includes(a) || sharedThere.includes(b)) continue;
+      const line = `Can't do both: ${a.receiver === input.requesterId ? 'you are' : `${name(a.receiver)} is`} given ${givenWords(a)} in ${label(i)} and ${givenWords(b)} in ${label(j)}`;
+      if (!given.has(line)) { given.add(line); lines.push(line); }
+    }
+  }
+  return lines;
+}
+
+interface TogetherAssessment {
+  conflicts: string[];
+  /** Hard rule breaks added by the plans together. */
+  rejected: string[];
+  /** Working-time alerts added compared with today's rota. */
+  added: { staffId: string; date: ISODate; message: string }[];
+  warnings: SwapPlan['warnings'];
+  combined: SwapPlan;
+}
+
+/** Apply every chosen plan to the rota at once and run the same checks a single plan gets. */
+function assessPlansTogether(profile: Profile, snapshot: RotaSnapshot, settings: SwapSettings, input: CheckTogetherInput): TogetherAssessment {
+  const chains = input.plans.flatMap(plan => plan.chains);
+  const extraMoves: MovedShift[] = input.plans.flatMap(plan => [
+    ...(plan.movedShifts ?? []),
+    ...(plan.payBackShifts ?? []).map(move => ({ ...move, kind: 'longDay' as const })),
+  ]);
+  const combined: SwapPlan = {
+    chains, people: 0, shiftsMoved: 0, cleared: [], remaining: [], warnings: [],
+    movedShifts: extraMoves,
+    leaveRequests: input.plans.flatMap(plan => plan.leaveRequests ?? []),
+    toArrange: input.plans.flatMap(plan => plan.toArrange ?? []),
+  };
+  const name = (id: string) => profile.staff.find(staff => staff.id === id)?.name ?? 'Doctor';
+  const empty = { rejected: [], added: [], warnings: [], combined };
+  const conflicts = togetherConflicts(profile, input);
+  if (!conflicts.length) for (const [staffId, balance] of swapBalance(combined, input.requesterId)) {
+    if (balance.longDays !== 0 || balance.nights !== 0) conflicts.push(`Can't do both: ${staffId === input.requesterId ? 'you' : name(staffId)} would not end up with the same number of long days and nights`);
+  }
+  if (conflicts.length) return { conflicts, ...empty };
+  const request: SwapRequest = { staffId: input.requesterId, leaveDates: input.leaveDates, leaveType: input.leaveType, today: '0000-01-01' };
+  const context = makeValidationContext(profile, snapshot, settings, request);
+  if (!context) return { conflicts, ...empty };
+  const validationProfile = { ...context.profile, rules: context.profile.rules.filter(rule => rule.type !== 'minRest' || rule.hours > 0) };
+  const baselineAssignments = assignmentsForSwapValidation(context.assignments, snapshot, request);
+  const baseline = validate({ ...context.problem, profile: validationProfile, unavailability: relevantAvailability(context, baselineAssignments) }, baselineAssignments, { skipFairness: true });
+  const baselineCounts = violationCounts(baseline.violations, context.profile);
+  const assignments = movedAssignments({ ...context, assignments: baselineAssignments }, chains, extraMoves);
+  const affectedStaffIds = [...new Set([input.requesterId, ...chains.flatMap(chain => chain.links.map(link => link.staffId)), ...extraMoves.flatMap(move => [move.fromStaffId, move.toStaffId])])];
+  const full = validate({ ...context.problem, profile: validationProfile, unavailability: relevantAvailability(context, assignments, chains, extraMoves) }, assignments, { scopeStaffIds: affectedStaffIds, skipFairness: true });
+  const addedViolationsTogether = addedViolations(full.violations, baselineCounts, context.profile);
+  const rejected = addedViolationsTogether.filter(item => violationDisposition(item, context.profile) === 'reject')
+    .map(item => `Can't do both: ${[item.staffId ? name(item.staffId) : '', item.date ? togetherDate(item.date) : ''].filter(Boolean).join(', ')}${item.staffId || item.date ? ': ' : ''}${rejectionMessage(item)}`);
+  const firstDate = chains[0]?.links[0]?.gives.dates[0] ?? input.leaveDates[0] ?? '';
+  const added = addedViolationsTogether.filter(item => violationDisposition(item, context.profile) === 'alert')
+    .map(item => ({ staffId: item.staffId ?? input.requesterId, date: item.date ?? firstDate, message: alertMessage(item, context.profile) }));
+  const takenAsLeave = new Set([...(combined.leaveRequests ?? []), ...(combined.toArrange ?? [])].map(item => item.date));
+  const afterCounts = countWithChains(context, request, chains);
+  for (const move of extraMoves) {
+    afterCounts.get(move.date)?.delete(move.fromStaffId);
+    if (move.toStaffId === input.requesterId && takenAsLeave.has(move.date)) continue;
+    (afterCounts.get(move.date) ?? afterCounts.set(move.date, new Set()).get(move.date)!).add(move.toStaffId);
+  }
+  const knownDates = new Set(Object.keys(snapshot.importedAt).flatMap(week => dateRange(week, addDays(week, 6))));
+  const dates = [...new Set([...input.leaveDates, ...chains.flatMap(chain => chain.links.flatMap(link => link.gives.dates)), ...extraMoves.map(move => move.date)])].filter(date => knownDates.has(date));
+  return { conflicts, rejected, added, warnings: minimumWarningsForSwap(context.workingDates, afterCounts, dates, settings), combined };
+}
+
+/** Check separately found options as one rota change, using the same movement and validation helpers as search. */
+export function checkSwapsTogether(profile: Profile, snapshot: RotaSnapshot, settings: SwapSettings, input: CheckTogetherInput): CheckTogetherResult {
+  const assessed = assessPlansTogether(profile, snapshot, settings, input);
+  if (assessed.conflicts.length || assessed.rejected.length) return { verdict: "Can't do all of these", conflicts: [...assessed.conflicts, ...assessed.rejected], strain: [], alerts: [], staffing: [] };
+  const name = (id: string) => profile.staff.find(staff => staff.id === id)?.name ?? 'Doctor';
+  const alertLine = (item: { staffId: string; date: ISODate; message: string }) => `${name(item.staffId)}, ${togetherDate(item.date)}: ${item.message}`;
+  const individualAlerts = input.plans.flatMap(plan => plan.alerts ?? []);
+  const individualKeys = new Set(individualAlerts.map(item => `${item.staffId}|${item.date}|${item.message}`));
+  const alerts = [...new Set([
+    ...individualAlerts.map(alertLine),
+    ...assessed.added.filter(item => !individualKeys.has(`${item.staffId}|${item.date}|${item.message}`)).map(item => `Only together: ${alertLine(item)}`),
+  ])];
+  const staffingLine = (item: SwapPlan['warnings'][number]) => `${togetherDate(item.date)}: ${item.doctors} of ${item.minimum} doctors at work`;
+  const individualStaffing = new Set(input.plans.flatMap(plan => plan.warnings.map(staffingLine)));
+  const staffing = [...new Set(assessed.warnings.map(item => individualStaffing.has(staffingLine(item)) ? staffingLine(item) : `Only together: ${staffingLine(item)}`))];
+  const strain = combinedSwapStrainLines(profile, snapshot, input.plans, settings.bankHolidays).lines;
+  const strainScore = combinedSwapStrainScore(profile, snapshot, input.plans, settings.bankHolidays, input.requesterId);
+  return { verdict: alerts.length || staffing.length ? 'Work together, with alerts' : 'Work together', conflicts: [], strain, strainScore: strainScore.score, strainLine: strainScore.line, alerts, staffing };
 }

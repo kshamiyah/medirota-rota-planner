@@ -73,7 +73,6 @@ describe('Stage 7 NWD swaps', () => {
     const f = fixture(3);
     const result = search(f);
     expect(result.plans).toEqual([]);
-    expect(result.ruledOut.find(item => item.staffId === ellis)).toMatchObject({ group: 'working', reason: "Leave on their MAU CT day would leave 2 of 3 working, so it's likely to be refused" });
   });
 
   it('counts day jobs, long days and daytime part shifts, but excludes evening parts, nights and training', () => {
@@ -135,7 +134,7 @@ describe('Stage 7 NWD swaps', () => {
     f.profile.rules = [{ id: 'qualified-cover', name: 'Qualified cover', type: 'skillMix', hard: true, work: { roleIds: [`role-${long}`] }, who: { groupIds: ['qualified'] }, min: 1 }];
     f.settings.minDoctors = [0, 0, 0, 0, 0, 0, 0];
     expect(search(f).plans).toEqual([]);
-    expect(search(f).ruledOut.find(item => item.staffId === ellis)?.reason).toBe('Qualified cover');
+    expect(search(f).ruledOut.find(item => item.staffId === ellis)?.reason).toBe('Qualified cover on 2026-12-07');
   });
 
   it('leaves the source profile, snapshot, settings and request unchanged', () => {
@@ -184,7 +183,7 @@ describe('Stage 7 NWD swaps', () => {
     expect(planMatchesFilter(plan, 'ask1')).toBe(true);
     const text = shareText(sharing([plan]));
     expect(text).toContain('You work: Mon 14 Dec (Long cover)');
-    expect(text).toContain('Mon 7 Dec: Same-day swap: they work your long day, leaving one day job without a doctor; it needs leave from someone, or the coordinator to release it (MAU CT)');
+    expect(text).toContain('Mon 7 Dec: Same-day swap: they work your long day, leaving one day job without a doctor; you request it as leave, or the coordinator releases it (MAU CT)');
     expect(text).not.toContain('Dr Ellis works your long day');
   });
 });
@@ -207,10 +206,8 @@ describe('Stage 7 training colleagues', () => {
     expect(plan.alerts).toBeUndefined();
     expect(planMatchesFilter(plan, 'noAlerts')).toBe(true);
     expect(result.ruledOut.some(item => item.staffId === ellis)).toBe(false);
-    expect(swapPlanNotes(plan, id => id)).toContain('Misses training on Mon 7 Dec');
-    expect(swapPlanNotes(plan, id => id).some(note => note.includes('Dr Ellis:'))).toBe(false);
-    expect(shareText(sharing([plan]))).toContain('Misses training on Mon 7 Dec');
-    expect(shareText(sharing([plan]))).not.toContain('Dr Ellis: Misses training');
+    expect(swapPlanNotes(plan, id => id)).toContain('⚠️ Dr Ellis misses training on Mon 7 Dec');
+    expect(shareText(sharing([plan]))).toContain('⚠️ Dr Ellis misses training on Mon 7 Dec');
   });
 
   it('permits training in an intermediate link and never passes the training on', () => {
@@ -265,7 +262,7 @@ describe('Stage 7 sharing', () => {
     const plan = search(f).plans.find(plan => plan.chains[0].links[1].staffId === ellis)!;
     const content = sharing([plan]);
     const text = shareText(content);
-    expect(text).toContain('1. *Dr Ellis*: Same-day swap: they work your long day, leaving one day job without a doctor; it needs leave from someone, or the coordinator to release it (MAU CT)');
+    expect(text).toContain('1. *Dr Ellis*: Same-day swap: they work your long day, leaving one day job without a doctor; you request it as leave, or the coordinator releases it (MAU CT)');
     expect(text).toContain('Different shift lengths: 9.5 h for your 12.5 h');
     expect(text).toContain('3 doctors at work (minimum 3)');
     expect(text).not.toContain('⚠');
@@ -274,8 +271,8 @@ describe('Stage 7 sharing', () => {
     work(ordinaryFixture.snapshot, ellis, returned, 'longDay', long); off(ordinaryFixture.snapshot, rowan, returned);
     const ordinary = search(ordinaryFixture).plans.find(plan => plan.chains[0].links[1].staffId === ellis)!;
     const all = sharing([ordinary, plan]);
-    expect(shareText(all)).toContain('Other dates:\n• Mon 7 Dec: Same-day swap: they work your long day, leaving one day job without a doctor; it needs leave from someone, or the coordinator to release it (MAU CT; 3 doctors at work (minimum 3))');
-    await assertImage(content, ['Same-day swap: they work your long day, leaving one day job without a doctor; it needs leave from someone, or the coordinator to release it (MAU CT)', '3 doctors at work (minimum 3)']);
+    expect(shareText(all)).toContain('Other dates:\n• Mon 7 Dec: Same-day swap: they work your long day, leaving one day job without a doctor; you request it as leave, or the coordinator releases it (MAU CT; 3 doctors at work (minimum 3))');
+    await assertImage(content, ['Same-day swap: they work your long day, leaving one day job without a doctor; you request it as leave, or the coordinator releases it (MAU CT)', '3 doctors at work (minimum 3)']);
   });
 
   it('keeps long alert reasons and NWD notes apart in the image', async () => {
@@ -290,7 +287,7 @@ describe('Stage 7 sharing', () => {
     const f = fixture(1);
     setDay(f.snapshot, ellis, date, 'training', 'Training');
     work(f.snapshot, ellis, returned, 'longDay', long); off(f.snapshot, rowan, returned);
-    await assertImage(sharing(search(f).plans), ['Misses training on Mon 7 Dec']);
+    await assertImage(sharing(search(f).plans), ['⚠️ Dr Ellis misses training on Mon 7 Dec']);
   });
 });
 

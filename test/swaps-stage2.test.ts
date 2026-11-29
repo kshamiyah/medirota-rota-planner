@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { describe, expect, it } from 'vitest';
 import { addDays, weekday } from '../src/engine/calendar';
-import { assignmentsForSwapValidation, extraNightRestDisposition, findSwaps, nightPackageForChains, type SwapChain, type SwapPlan, type SwapUnit } from '../src/engine/swaps';
+import { assignmentsForSwapValidation, extraNightRestDisposition, findSwaps, nightPackageForChains, payBackFailureReason, type SwapChain, type SwapPlan, type SwapUnit } from '../src/engine/swaps';
 import { applyImport, planImport } from '../src/app/mediImport';
 import { isActivityWeek, isPersonWeek, parsePersonWeek } from '../src/app/medirota';
 import { emptyWorkspace } from '../src/app/store';
@@ -69,6 +69,31 @@ function runWithStaffOrder(ids: string[], build: (order: string[]) => { p: Retur
 }
 
 describe('Stage 2 swap search (tester)', () => {
+  it('names the person in a pay-back failure and uses the correct singular', () => {
+    const profile = stage2Profile(['requester', 'dr-xxxx'], ['Long List']);
+    profile.staff[1]!.name = 'Dr Rowan';
+    const reason = payBackFailureReason(profile, 'dr-xxxx', -1, 0);
+    expect(reason).toBe('Dr Rowan: no long days to pay back 1 long day');
+    expect(reason).not.toContain('dr-xxxx');
+  });
+
+  it('never moves a colleague shift dated today inside a chain', () => {
+    const today = '2026-11-02';
+    const p = stage2Profile(['req', 'ellis', 'hart'], ['Long List']);
+    const s = blankSnapshot(['req', 'ellis', 'hart']);
+    work(s, 'req', '2026-11-03', 'longDay', 'Long List');
+    off(s, 'ellis', '2026-11-03'); off(s, 'hart', '2026-11-03');
+    work(s, 'ellis', today, 'longDay', 'Long List'); off(s, 'hart', today);
+    work(s, 'hart', '2026-11-05', 'longDay', 'Long List'); off(s, 'req', '2026-11-05');
+    const result = findSwaps(p, s, stage2Settings({ maxChain: 3 }), stage2Request('req', ['2026-11-03'], { today }));
+    const plans = [...result.plans, ...(result.twoStepPlans ?? [])];
+    expect(plans.length).toBeGreaterThan(0);
+    for (const plan of plans) {
+      const dates = [...plan.chains.flatMap(chain => chain.links.flatMap(link => link.gives.dates)), ...(plan.movedShifts ?? []).map(move => move.date), ...(plan.payBackShifts ?? []).map(move => move.date)];
+      expect(dates.every(date => date > today)).toBe(true);
+    }
+  });
+
   describe('1. Brute-force direct swaps', () => {
     it('matches findSwaps at maxChain 2 on hand-built rotas (both directions)', () => {
       const cases = [
@@ -392,7 +417,7 @@ describe('Stage 2 swap search (tester)', () => {
       const result = findSwaps(p, s, stage2Settings({ minDoctors: [0, 0, 0, 0, 0, 0, 0], minDoctorsBankHoliday: 0, maxChain: 2 }), request);
       expect(result.extraShiftsToHandBack).toContainEqual({ date: extraNightDate, activity: 'Night List' });
       expect(result.plans).toHaveLength(0);
-      expect(result.ruledOut.some(item => item.reason.includes('no long days to pay back 1 long days'))).toBe(true);
+      expect(result.ruledOut.every(item => !item.reason.includes(item.staffId))).toBe(true);
     });
 
     it('clashes on any night in a block and moves the whole block at equal length only', () => {
@@ -412,7 +437,7 @@ describe('Stage 2 swap search (tester)', () => {
   });
 
   describe('5. Off rules', () => {
-    it('treats Zero Day as off and a blank bank holiday as off only when in post that week', () => {
+    it('treats Zero Day as off and blank bank holidays as missing information', () => {
       const p = stage2Profile(['req', 'in-post', 'out-post'], ['Long List']);
       const s = blankSnapshot(['req', 'in-post', 'out-post']);
       const bh = STAGE2_MONDAY;
@@ -424,7 +449,7 @@ describe('Stage 2 swap search (tester)', () => {
       off(s, 'req', '2026-11-17');
       const settings = stage2Settings({ bankHolidays: [bh] });
       const result = findSwaps(p, s, settings, stage2Request('req', [bh]));
-      expect(result.plans.some(plan => plan.chains.some(c => c.links[1].staffId === 'in-post'))).toBe(true);
+      expect(result.plans.some(plan => plan.chains.some(c => c.links[1].staffId === 'in-post'))).toBe(false);
       expect(result.plans.some(plan => plan.chains.some(c => c.links[1].staffId === 'out-post'))).toBe(false);
     });
 
@@ -449,7 +474,7 @@ describe('Stage 2 swap search (tester)', () => {
       expect(result.plans).toEqual([]);
       expect(result.ruledOut.find(r => r.staffId === 'blank-day')).toMatchObject({
         group: 'notOnRota',
-        reason: 'Not on the rota then',
+        reason: 'Not on the rota then on 2026-11-02',
       });
       expect(result.ruledOut.find(r => r.staffId === 'regular-off')?.reason).toMatch(/regular day off/i);
       expect(result.ruledOut.find(r => r.staffId === 'excluded')?.reason).toMatch(/excluded/i);

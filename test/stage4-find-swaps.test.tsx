@@ -3,9 +3,9 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { Results, SwapOptionDetail, SwapOptionList } from '../src/app/pages/FindSwaps';
 import { SwapDateCalendar } from '../src/app/components/SwapDateCalendar';
-import { annualLeaveInputs, sameSwapFormInputs, withDeclinedDoctor, type SwapFormInputs } from '../src/app/swapsView';
+import type { SwapFormInputs } from '../src/app/swapsView';
 import { buildSwapRequest } from '../src/app/swapRequest';
-import { copySwapMessage, differentShiftLengths, moreOptionSizes, optionBadge, optionChainSentences, optionContacts, optionKind, optionRows, optionStaffing, optionSummary, ownLeaveText, PAY_EXPLANATION, requesterCalendar, requesterMoves, resultDateLabel, resultLimitsLine, resultWithAppendedPlans, SAME_DAY_EXPLANATION, selectedOption, staffingLine } from '../src/app/swapResultsView';
+import { copySwapMessage, differentShiftLengths, moreOptionSizes, optionBadge, optionChainSentences, optionContacts, optionKind, optionRows, optionStaffing, PAY_EXPLANATION, requesterCalendar, requesterMoves, resultDateLabel, resultLimitsLine, resultWithAppendedPlans, SAME_DAY_EXPLANATION, selectedOption, shortDate, staffingLine } from '../src/app/swapResultsView';
 import { findSwaps, type SwapPlan } from '../src/engine/swaps';
 import { stage7Cases, stage7Fixture } from './swaps-stage7-fixture';
 import { LEAVE, stage4Request, stage4Workspace } from './stage4-find-swaps-fixture';
@@ -29,87 +29,24 @@ function isolated() {
 }
 const search = (ws: ReturnType<typeof stage4Workspace>, patch: Parameters<typeof stage4Request>[0] = {}) => findSwaps(ws.profile, ws.swapFinder!.snapshot, ws.swapFinder!.settings, stage4Request({ leaveDates: [LEAVE[0]], ...patch }));
 
-describe('Stage 4 own leave pay-back', () => {
-  it('only changes results when on and marks the received leave date, including explicit snapshot leave', () => {
+describe('Stage 4 requester absences', () => {
+  it('never receives work on leave recorded in the rota or explicit unavailability', () => {
     const ws = isolated();
     ws.swapFinder!.snapshot.unavailability = [{ staffId: 'rowan', date: '2027-01-05', kind: 'leave', reason: 'Annual leave' }];
-    expect(search(ws).plans).toEqual([]);
-    expect(search(ws, { payBackOnOwnLeave: false })).toStrictEqual(search(ws));
-    const plan = search(ws, { payBackOnOwnLeave: true }).plans[0];
-    expect(plan.usesOwnLeave).toEqual(['2027-01-05']);
-    expect(ownLeaveText(plan)).toBe("Uses your leave on Tue 5 Jan: you'd need to cancel it in MediRota");
-    expect(optionSummary(plan, 'rowan')).toContain(ownLeaveText(plan));
-    expect(detail(plan)).toContain('Uses your leave on Tue 5 Jan');
-  });
-  it('also marks requester leave recorded only in explicit unavailability', () => {
-    const ws = isolated(); ws.swapFinder!.snapshot.days.rowan['2027-01-05'] = { status: 'zero' };
-    ws.swapFinder!.snapshot.unavailability = [{ staffId: 'rowan', date: '2027-01-05', kind: 'leave', reason: 'Annual leave' }];
-    expect(search(ws).plans).toEqual([]);
-    expect(search(ws, { payBackOnOwnLeave: true }).plans[0].usesOwnLeave).toEqual(['2027-01-05']);
-  });
-  it('never offers a colleague on leave, even when that is the only possible helper', () => {
-    const ws = isolated(); ws.swapFinder!.snapshot.days.ellis[LEAVE[0]] = { status: 'leave' };
+    expect(search(ws, { payBackOnOwnLeave: true }).plans).toEqual([]);
+    ws.swapFinder!.snapshot.days.rowan['2027-01-05'] = { status: 'zero' };
     expect(search(ws, { payBackOnOwnLeave: true }).plans).toEqual([]);
   });
-  it('still blocks can’t-work dates and requested leave dates', () => {
-    const ws = isolated();
-    expect(search(ws, { payBackOnOwnLeave: true, cantWorkDates: ['2027-01-05'] }).plans).toEqual([]);
-    expect(search(ws, { payBackOnOwnLeave: true, leaveDates: [...LEAVE, '2027-01-05'] }).plans).toEqual([]);
-  });
-  it('still blocks today and earlier return shifts', () => {
-    expect(search(isolated(), { payBackOnOwnLeave: true, today: '2027-01-05' }).plans).toEqual([]);
-  });
-  it('marks a night-package rest-day shift received on the requester’s leave', () => {
-    const ws = isolated(), days = ws.swapFinder!.snapshot.days;
-    days.rowan[LEAVE[0]] = { status: 'night', activity: 'Willow nights' };
-    days.rowan[LEAVE[1]] = { status: 'night', activity: 'Willow nights' };
-    days.ellis[LEAVE[1]] = { status: 'zero' };
-    days.ellis['2027-01-05'] = { status: 'night', activity: 'Willow nights' };
-    days.ellis['2027-01-06'] = { status: 'night', activity: 'Willow nights' };
-    days.rowan['2027-01-05'] = { status: 'zero' }; days.rowan['2027-01-06'] = { status: 'zero' };
-    days.ellis['2026-12-17'] = { status: 'dayJob', activity: 'Cedar clinic' };
-    days.rowan['2026-12-17'] = { status: 'leave' };
-    expect(search(ws).plans).toEqual([]);
-    const plan = search(ws, { payBackOnOwnLeave: true }).plans[0];
-    expect(plan.movedShifts).toContainEqual({ fromStaffId: 'ellis', toStaffId: 'rowan', date: '2026-12-17', activity: 'Cedar clinic', kind: 'dayJob' });
-    expect(plan.usesOwnLeave).toEqual(['2026-12-17']);
-    expect(requesterMoves(plan, 'rowan', ws.profile, ws.swapFinder!.snapshot).take).toContainEqual({ dates: ['2026-12-17'], activity: 'Cedar clinic', kind: 'dayShift', hours: 9.5 });
-    expect(search(ws, { payBackOnOwnLeave: true, cantWorkDates: ['2026-12-17'] }).plans[0]?.leaveRequests).toContainEqual({ date: '2026-12-17', activity: 'Cedar clinic' });
-  });
-  it('does not add a flag to plans that do not receive work on leave', () => {
-    const { result } = fixture();
-    expect(result.plans.some(plan => !Object.hasOwn(plan, 'usesOwnLeave'))).toBe(true);
-    expect(result.plans.filter(plan => plan.usesOwnLeave).every(plan => plan.usesOwnLeave!.join() === [...plan.usesOwnLeave!].sort().join())).toBe(true);
-  });
-  it('keeps the old request payload byte-for-byte and omits the false key', () => {
+
+  it('does not offer the obsolete switch or allow a leave date as a pay-back date', () => {
     const ws = stage4Workspace();
-    const expected = { profile: ws.profile, snapshot: ws.swapFinder!.snapshot, settings: ws.swapFinder!.settings, request: { staffId: oldInputs.staffId, leaveDates: oldInputs.leaveDates, leaveType: 'annual', cantWorkDates: [], excludeStaffIds: [], includeNormalDays: false, today: '2026-11-20', planLimits: {}, returnPattern: undefined, returnDayType: undefined, returnWindow: undefined, noAlertsOnly: undefined, askMode: undefined, askStaffIds: undefined, deadlineMs: 60000 } };
-    expect(buildSwapRequest(ws, oldInputs, '2026-11-20', 60000)).toStrictEqual(expected);
-    expect(buildSwapRequest(ws, { ...oldInputs, payBackOnOwnLeave: false }, '2026-11-20', 60000)).toStrictEqual(expected);
-    expect(buildSwapRequest(ws, { ...oldInputs, payBackOnOwnLeave: true }, '2026-11-20', 60000).request.payBackOnOwnLeave).toBe(true);
-  });
-  it('preserves the switch with recent inputs, annual normalisation, Leave out and a long-day follow-up', () => {
-    const saved = JSON.parse(JSON.stringify({ ...oldInputs, payBackOnOwnLeave: true }));
-    expect(annualLeaveInputs(saved).payBackOnOwnLeave).toBe(true);
-    expect(withDeclinedDoctor(saved, 'ellis').payBackOnOwnLeave).toBe(true);
-    expect({ ...saved, leaveDates: [LEAVE[0]] }.payBackOnOwnLeave).toBe(true);
-    expect(!!annualLeaveInputs(oldInputs).payBackOnOwnLeave).toBe(false);
-    expect(sameSwapFormInputs(oldInputs, { ...oldInputs, payBackOnOwnLeave: true })).toBe(false);
-    expect(sameSwapFormInputs(oldInputs, { ...oldInputs, payBackOnOwnLeave: false })).toBe(true);
-    const src = readFileSync('src/app/pages/FindSwaps.tsx', 'utf8');
-    expect(src).toContain('...(payBackOnOwnLeave ? { payBackOnOwnLeave: true } : {})');
-    expect(src).toContain('setPayBackOnOwnLeave(!!annual.payBackOnOwnLeave)');
-    expect(src).toContain('setPayBackOnOwnLeave(!!next.payBackOnOwnLeave)');
-    expect(src).not.toContain('draft.payBackOnOwnLeave');
-  });
-  it('marks leave as possible pay-back only when on, while keeping it tappable', () => {
-    const ws = isolated(); ws.swapFinder!.snapshot.days.rowan['2026-11-23'] = { status: 'leave' }; ws.swapFinder!.snapshot.importedAt['2026-11-23'] = '2026-11-20T12:00:00Z';
-    const props = { snapshot: ws.swapFinder!.snapshot, staffId: 'rowan', leaveDates: [], cantWorkDates: [], onLeaveDates: () => undefined, onCantWorkDates: () => undefined, forcedMode: 'cantWork' as const };
-    const off = renderToStaticMarkup(<SwapDateCalendar {...props} />);
-    const on = renderToStaticMarkup(<SwapDateCalendar {...props} payBackOnOwnLeave />);
-    expect(off).not.toContain('Can pay back'); expect(on).toContain('Can pay back');
-    expect(on).toMatch(/data-swap-date="2026-11-23" class="swap-can-pay-back/);
-    expect(renderToStaticMarkup(<SwapDateCalendar {...props} payBackOnOwnLeave cantWorkDates={['2026-11-23']} />)).not.toContain('Can pay back');
+    const base = buildSwapRequest(ws, oldInputs, '2026-11-20', 60000).request;
+    const legacy = buildSwapRequest(ws, { ...oldInputs, payBackOnOwnLeave: true }, '2026-11-20', 60000).request;
+    expect(legacy).toStrictEqual(base);
+    expect(Object.hasOwn(legacy, 'payBackOnOwnLeave')).toBe(false);
+    expect(readFileSync('src/app/pages/FindSwaps.tsx', 'utf8')).not.toContain("I'd work on my leave days to pay someone back");
+    const calendar = renderToStaticMarkup(<SwapDateCalendar snapshot={ws.swapFinder!.snapshot} staffId="rowan" leaveDates={[]} cantWorkDates={[]} onLeaveDates={() => undefined} onCantWorkDates={() => undefined} />);
+    expect(calendar).not.toContain('Can pay back');
   });
 });
 
@@ -156,7 +93,7 @@ describe('Stage 4 list and detail', () => {
     const warning = { date: LEAVE[0], doctors: 1, minimum: 2 };
     expect(optionBadge({ ...base, warnings: [warning] }, true)).toBe('1 alert');
     expect(optionBadge({ ...base, warnings: [warning], alerts: [{ staffId: 'rowan', date: LEAVE[0], message: 'Check hours' }] })).toBe('2 alerts');
-    expect(optionBadge({ ...base, remaining: [base.cleared[0]] }, true)).toBe('Part');
+    expect(optionBadge({ ...base, remaining: [base.cleared[0]] }, true)).toBe(`${shortDate(base.cleared[0]!.dates[0]!)} still needs cover`);
   });
   it.each(['Straight swap', 'Same-day swap', 'Three-way'])('shows requester give/take and correct calendar dates for %s', kind => {
     const { ws, result } = fixture(), plan = result.plans.find(item => optionKind(item) === kind)!;
@@ -189,6 +126,8 @@ describe('Stage 4 list and detail', () => {
     expect(moreOptionSizes({}, 4)).toEqual([]);
     const { ws, result } = fixture(); const html = renderToStaticMarkup(<Results result={{ ...result, noRulesWarning: true, limits: ['chainSample', 'planSample', 'planCap'] }} staff={ws.profile.staff} requesterId="rowan" snapshot={ws.swapFinder!.snapshot} settings={ws.swapFinder!.settings} profile={ws.profile} leaveDates={LEAVE} decline={() => undefined} findLongDay={() => undefined} loadMore={() => undefined} loading={false} go={() => undefined} hasChosenPeople={false} changeAnswers={() => undefined} />);
     expect(html).toContain('Settings → Rules'); expect(html).toContain('No working-time rules are set'); expect(html.match(/class="swap-limits-line"/g)).toHaveLength(1); expect(html).not.toContain('Your chosen people'); expect(html).toContain('Not checked: no rules set');
+    const preferred = renderToStaticMarkup(<Results result={result} staff={ws.profile.staff} requesterId="rowan" snapshot={ws.swapFinder!.snapshot} settings={{ ...ws.swapFinder!.settings, returnDayType: 'weekdays' }} profile={ws.profile} leaveDates={LEAVE} decline={() => undefined} findLongDay={() => undefined} loadMore={() => undefined} loading={false} go={() => undefined} hasChosenPeople={false} changeAnswers={() => undefined} />);
+    expect(preferred).toContain('Preferred pay-back days: weekdays. Other valid days may appear further down.');
   });
   it('names every person and move in a mixed same-day and multi-person option', () => {
     const mixed = messagePlan(3); mixed.chains.push(messagePlan(2, true).chains[0]);
@@ -202,7 +141,7 @@ describe('Stage 4 list and detail', () => {
   });
   it('keeps Step 5 saved values under the new labels', () => {
     const source = readFileSync('src/app/pages/FindSwaps.tsx', 'utf8');
-    for (const label of ['Work the pay-back shifts in one go?', 'Which days would you rather pay back on?', 'Pay back within how many weeks?', 'How many people can one swap pass through?', 'Also look at swapping day jobs', 'Department swap settings']) expect(source).toContain(label);
+    for (const label of ['Work the pay-back shifts in one go?', 'Which days would you prefer to pay back on?', 'Pay back within how many weeks?', 'How many people can one swap pass through?', 'Also look at swapping day jobs', 'Department swap settings']) expect(source).toContain(label);
     for (const option of ['value="consecutive">Yes, in one go', 'value="separate">Separate days are fine', 'value="noPreference">No preference', 'value="noPreference">Any day', 'value="any">Any time', 'value="weeks">Within a number of weeks', 'value="dates">Between dates', 'value={2}>2', 'value={3}>3', 'value={4}>4']) expect(source).toContain(option);
   });
 });

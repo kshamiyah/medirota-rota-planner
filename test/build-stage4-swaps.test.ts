@@ -35,7 +35,7 @@ describe('Stage 4 swap rules', () => {
     const fixture = nightDateFixture('longDay');
     const result = findSwaps(fixture.profile, fixture.snapshot, stage2Settings(), fixture.request);
     expect(result.plans).toHaveLength(0);
-    expect(result.ruledOut.some(item => item.reason.includes('no long days to pay back 1 long days'))).toBe(true);
+    expect(result.ruledOut.some(item => item.reason.includes('no long days to pay back 1 long day'))).toBe(true);
   });
 
   it('passes a day job on a night date to the requester as leave when they cannot work', () => {
@@ -142,15 +142,15 @@ describe('Stage 4 swap rules', () => {
     snapshot.days.training['2026-11-10'] = { status: 'training', activity: 'Teaching' };
     off(snapshot, 'excluded', '2026-11-10');
     const result = findSwaps(stage2Profile(ids, ['Long cover', 'Clinic']), snapshot, stage2Settings({ excluded: [{ staffId: 'excluded' }] }), stage2Request('requester', ['2026-11-10']));
-    expect(result.ruledOut.find(row => row.staffId === 'blank')).toMatchObject({ group: 'notOnRota', reason: 'Not on the rota then' });
-    expect(result.ruledOut.find(row => row.staffId === 'working')).toMatchObject({ group: 'working', reason: "Leave on their Clinic day would leave 1 of 7 working, so it's likely to be refused" });
+    expect(result.ruledOut.find(row => row.staffId === 'blank')).toMatchObject({ group: 'notOnRota', reason: 'Not on the rota then on 2026-11-10' });
+    expect(result.ruledOut.find(row => row.staffId === 'working')).toMatchObject({ group: 'working', reason: "Leave on their Clinic day would leave 1 of 7 working, so it's likely to be refused on 2026-11-10" });
     expect(result.ruledOut.find(row => row.staffId === 'leave')).toMatchObject({ group: 'leave', reason: 'On leave on 2026-11-10' });
     expect(result.ruledOut.find(row => row.staffId === 'training')).toMatchObject({ group: 'other', reason: 'No compatible return shifts complete a valid chain.' });
     expect(result.ruledOut.find(row => row.staffId === 'excluded')).toMatchObject({ group: 'excluded' });
 
     delete snapshot.days.blank['2026-11-10'];
     const missing = findSwaps(stage2Profile(ids, ['Long cover', 'Clinic']), snapshot, stage2Settings(), stage2Request('requester', ['2026-11-10']));
-    expect(missing.ruledOut.find(row => row.staffId === 'blank')).toMatchObject({ group: 'notOnRota', reason: "Their week isn't imported" });
+    expect(missing.ruledOut.find(row => row.staffId === 'blank')).toMatchObject({ group: 'notOnRota', reason: "Their week isn't imported on 2026-11-10" });
   });
 
   it('suggests one normal day of annual leave when it clears requester 72-hour alerts', () => {

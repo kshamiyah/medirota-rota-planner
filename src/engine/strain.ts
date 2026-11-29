@@ -13,12 +13,64 @@ export const STRAIN_SETTINGS = {
 } as const;
 
 export type StrainBand = 'Fine' | 'Tired' | 'Very tired';
+export type SwapStrainScore = 'Low' | 'Medium' | 'High';
 export interface DayStrain { date: ISODate; band: StrainBand; reason?: string; workload: number; sleepDebt: number; }
 export interface StrainLine { staffId: string; before: DayStrain; after: DayStrain; worsening: number; }
 export interface AddedShift { date: ISODate; shift: ShiftType; }
 const WORK = new Set(['night', 'longDay', 'partShift', 'dayJob']);
 const bandScore = (band: StrainBand) => band === 'Very tired' ? 2 : band === 'Tired' ? 1 : 0;
 export const strainSeverity = (day: DayStrain) => bandScore(day.band) * 100 + Math.min(99, day.workload) * 0.25 + Math.min(32, day.sleepDebt) * 0.5;
+
+export interface SwapStrainSummary { score: SwapStrainScore; line: string; lines: string[]; worsening: number }
+export interface SwapStrainChange { staffId: string; before: StrainBand; after: StrainBand; date: string; dateOrder?: ISODate; reason?: string; severity?: number }
+
+/** "Fri 25 Dec would be your 4th working day in a row." for the requester; "Dr Ellis would be tired on Fri 4 Dec (5th working day in a row)." for others. */
+function strainSentence(name: string | undefined, band: StrainBand, date: string, reason = ''): string {
+  const words = reason ? `${reason[0]!.toLocaleLowerCase('en-GB')}${reason.slice(1)}` : '';
+  if (name === undefined) {
+    if (/^\d+(st|nd|rd|th) (working day|night) in a row$/.test(words)) return `${date} would be your ${words}`;
+    return `You would be ${band.toLocaleLowerCase('en-GB')} on ${date}${words ? ` (${words})` : ''}`;
+  }
+  return `${name} would be ${band.toLocaleLowerCase('en-GB')} on ${date}${words ? ` (${words.replace(/\byour\b/g, 'their')})` : ''}`;
+}
+
+export function summariseSwapStrainChanges(profile: Profile, changes: SwapStrainChange[], lines: string[] = [], worsening = 0, requesterId?: string): SwapStrainSummary {
+  const changed = changes.filter(item => bandScore(item.after) > bandScore(item.before));
+  if (!changed.length) return { score: 'Low', line: 'Strain: 🟢 Low. No one ends up more tired.', lines, worsening };
+  const worstRank = Math.max(...changed.map(item => bandScore(item.after)));
+  const worst = changed.filter(item => bandScore(item.after) === worstRank).sort((a, b) => {
+    const severity = (b.severity ?? -Infinity) - (a.severity ?? -Infinity);
+    if (Number.isFinite(severity) && severity) return severity;
+    if (requesterId && (a.staffId === requesterId) !== (b.staffId === requesterId)) return a.staffId === requesterId ? -1 : 1;
+    const dateOrder = (a.dateOrder ?? a.date).localeCompare(b.dateOrder ?? b.date);
+    if (dateOrder) return dateOrder;
+    const indexA = profile.staff.findIndex(person => person.id === a.staffId), indexB = profile.staff.findIndex(person => person.id === b.staffId);
+    return indexA - indexB;
+  })[0]!;
+  const score: SwapStrainScore = worst.after === 'Very tired' ? 'High' : 'Medium';
+  const emoji = score === 'High' ? '🔴' : '🟡';
+  const name = worst.staffId === requesterId ? undefined : profile.staff.find(person => person.id === worst.staffId)?.name ?? 'Doctor';
+  const extras = new Set(changed.map(item => item.staffId)).size - 1;
+  const others = extras ? `, and ${extras} other${extras === 1 ? '' : 's'} would be more tired` : '';
+  return { score, line: `Strain: ${emoji} ${score}. ${strainSentence(name, worst.after, worst.date, worst.reason)}${others}.`, lines, worsening };
+}
+
+/** Short, shared score for option cards, share text and chat. */
+export function swapStrainScore(profile: Profile, snapshot: RotaSnapshot, plan: Parameters<typeof swapStrainLines>[2], bankHolidays: ISODate[] = [], requesterId?: string): SwapStrainSummary {
+  const details = strainComparison(profile, snapshot, plan, bankHolidays);
+  return summariseSwapStrainChanges(profile, details.changes, details.lines, details.worsening, requesterId);
+}
+
+export function combinedSwapStrainScore(profile: Profile, snapshot: RotaSnapshot, plans: Parameters<typeof swapStrainLines>[2][], bankHolidays: ISODate[] = [], requesterId?: string): SwapStrainSummary {
+  const combined = swapStrainScore(profile, snapshot, {
+    chains: plans.flatMap(plan => plan.chains),
+    movedShifts: plans.flatMap(plan => plan.movedShifts ?? []),
+    payBackShifts: plans.flatMap(plan => plan.payBackShifts ?? []),
+  }, bankHolidays, requesterId);
+  const rank = (score: SwapStrainScore) => score === 'High' ? 2 : score === 'Medium' ? 1 : 0;
+  const strongestSingle = plans.map(plan => swapStrainScore(profile, snapshot, plan, bankHolidays, requesterId)).sort((a, b) => rank(b.score) - rank(a.score))[0];
+  return strongestSingle && rank(strongestSingle.score) > rank(combined.score) ? { ...strongestSingle, lines: combined.lines, worsening: combined.worsening } : combined;
+}
 
 function shiftFor(profile: Profile, day: SnapshotDay): ShiftType | undefined {
   const activity = (day.activity ?? '').toLocaleLowerCase('en-GB');
@@ -145,7 +197,7 @@ export function strainDays(profile: Profile, snapshot: RotaSnapshot, staffId: st
       else if (justOffNights) reason = 'Just off nights';
       else if (!isWorking) reason = 'Still tired from the last few days';
       else if (workRun >= 4) reason = `${ordinal(workRun)} working day in a row`;
-      else if (accumulated > baseline.very && work.hours >= 10) reason = 'Long days close together';
+      else if (accumulated > baseline.very && work.hours >= 10) reason = 'Long shifts close together';
       else reason = 'Busy run of shifts';
     }
     result.push({ date, band, ...(reason ? { reason } : {}), workload: accumulated, sleepDebt: statusDebt });
@@ -172,7 +224,8 @@ export function strainLine(profile: Profile, snapshot: RotaSnapshot, staffId: st
   return { staffId, before: a, after: b, worsening: strainSeverity(b) - strainSeverity(a) };
 }
 
-export function swapStrainLines(profile: Profile, snapshot: RotaSnapshot, plan: { chains: { links: { staffId: string; gives: { dates: ISODate[]; activity: string; kind: string } }[] }[]; payBackShifts?: { fromStaffId: string; toStaffId: string; date: ISODate; activity: string }[]; movedShifts?: { fromStaffId: string; toStaffId: string; date: ISODate; activity: string; kind: string }[] }, bankHolidays: ISODate[] = []): { lines: string[]; worsening: number } {
+type StrainPlan = { chains: { links: { staffId: string; gives: { dates: ISODate[]; activity: string; kind: string } }[] }[]; payBackShifts?: { fromStaffId: string; toStaffId: string; date: ISODate; activity: string }[]; movedShifts?: { fromStaffId: string; toStaffId: string; date: ISODate; activity: string; kind: string }[] };
+function strainComparison(profile: Profile, snapshot: RotaSnapshot, plan: StrainPlan, bankHolidays: ISODate[]): { lines: string[]; worsening: number; changes: SwapStrainChange[] } {
   const moves: { from: string; to: string; date: ISODate; activity: string; kind: string }[] = [];
   const move = (from: string, to: string, date: ISODate, activity: string, kind: string) => moves.push({ from, to, date, activity, kind });
   for (const chain of plan.chains) chain.links.forEach((link,index) => link.gives.dates.forEach(date => move(link.staffId, chain.links[(index + 1) % chain.links.length].staffId, date, link.gives.activity, link.gives.kind)));
@@ -192,19 +245,56 @@ export function swapStrainLines(profile: Profile, snapshot: RotaSnapshot, plan: 
     after.days[item.to][item.date] = { status, activity: item.activity, sessions: status === 'night' ? ['night'] : ['am','pm'] };
   }
   let worsening = -Infinity;
-  const bestByPerson = new Map<string, { delta: number; line: string }>();
+  const deltaByPerson = new Map<string, number>();
+  const changes: SwapStrainChange[] = [];
   const shape = (band: StrainBand) => band === 'Fine' ? '●' : band === 'Tired' ? '▲' : '■';
   for (const [key, dates] of changed) {
     const staffId = key.slice(0,key.indexOf('|'));
-    const line = strainLine(profile,snapshot,staffId,dates,[],bankHolidays);
-    const afterLine = strainLine(profile,after,staffId,dates,[],bankHolidays,snapshot);
-    if (!line || !afterLine) continue;
-    const delta = strainSeverity(afterLine.after) - strainSeverity(line.before);
-    const readableDate = new Date(`${afterLine.after.date}T00:00:00Z`).toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short',timeZone:'UTC'});
-    const text = `${profile.staff.find(s=>s.id===staffId)?.name??'Doctor'}: ${shape(line.before.band)} ${line.before.band} to ${shape(afterLine.after.band)} ${afterLine.after.band} (${readableDate}${afterLine.after.reason?`: ${afterLine.after.reason}`:''})`;
-    const current = bestByPerson.get(staffId);
-    if (!current || delta > current.delta) bestByPerson.set(staffId,{delta,line:text});
+    const window = [...new Set(dates.flatMap(date => Array.from({ length: 8 }, (_, offset) => addDays(date, offset))))].sort();
+    const windowSet = new Set(window);
+    const beforeDays = strainDays(profile, snapshot, staffId, window[0]!, window.at(-1)!, [], bankHolidays).filter(day => windowSet.has(day.date));
+    const afterDays = strainDays(profile, after, staffId, window[0]!, window.at(-1)!, [], bankHolidays, snapshot).filter(day => windowSet.has(day.date));
+    const afterByDate = new Map(afterDays.map(day => [day.date, day]));
+    for (const beforeDay of beforeDays) {
+      const afterDay = afterByDate.get(beforeDay.date);
+      if (afterDay && bandScore(afterDay.band) > bandScore(beforeDay.band)) {
+        const changedDate = new Date(`${afterDay.date}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+        const change = { staffId, before: beforeDay.band, after: afterDay.band, date: changedDate, dateOrder: afterDay.date, reason: afterDay.reason, severity: strainSeverity(afterDay) };
+        // A day near a month end can fall in two months' windows; keep it once, at its worst.
+        const seen = changes.findIndex(item => item.staffId === staffId && item.dateOrder === afterDay.date);
+        if (seen < 0) changes.push(change);
+        else if (change.severity > (changes[seen]!.severity ?? 0)) changes[seen] = change;
+      }
+    }
+    const beforeLine = strainLine(profile, snapshot, staffId, dates, [], bankHolidays);
+    const afterLine = strainLine(profile, after, staffId, dates, [], bankHolidays, snapshot);
+    const delta = beforeLine && afterLine ? strainSeverity(afterLine.after) - strainSeverity(beforeLine.before) : 0;
+    deltaByPerson.set(staffId, Math.max(deltaByPerson.get(staffId) ?? -Infinity, delta));
   }
-  for (const item of bestByPerson.values()) { worsening = Math.max(worsening,item.delta); }
-  return { lines: [...bestByPerson.values()].map(item => item.line), worsening: Number.isFinite(worsening) ? worsening : 0 };
+  // Each person's line names their worst day across every month they change, the same day the score line uses.
+  const lines = [...deltaByPerson.keys()].map(staffId => {
+    const worstChange = changes.filter(change => change.staffId === staffId)
+      .sort((a, b) => (b.severity ?? 0) - (a.severity ?? 0) || (a.dateOrder ?? a.date).localeCompare(b.dateOrder ?? b.date))[0];
+    const personName = profile.staff.find(s => s.id === staffId)?.name ?? 'Doctor';
+    return worstChange
+      ? `${personName}: ${shape(worstChange.before)} ${worstChange.before} to ${shape(worstChange.after)} ${worstChange.after} on ${worstChange.date}`
+      : `${personName}: no day more tired`;
+  });
+  for (const delta of deltaByPerson.values()) worsening = Math.max(worsening, delta);
+  return { lines, worsening: Number.isFinite(worsening) ? worsening : 0, changes };
+}
+
+
+/** Combined checks use every changed day and its following week, then report each person's hardest resulting day. */
+export function combinedSwapStrainLines(profile: Profile, snapshot: RotaSnapshot, plans: { chains: { links: { staffId: string; gives: { dates: ISODate[]; activity: string; kind: string } }[] }[]; payBackShifts?: { fromStaffId: string; toStaffId: string; date: ISODate; activity: string }[]; movedShifts?: { fromStaffId: string; toStaffId: string; date: ISODate; activity: string; kind: string }[] }[], bankHolidays: ISODate[] = []): { lines: string[]; worsening: number } {
+  return swapStrainLines(profile, snapshot, {
+    chains: plans.flatMap(plan => plan.chains),
+    movedShifts: plans.flatMap(plan => plan.movedShifts ?? []),
+    payBackShifts: plans.flatMap(plan => plan.payBackShifts ?? []),
+  }, bankHolidays);
+}
+
+export function swapStrainLines(profile: Profile, snapshot: RotaSnapshot, plan: StrainPlan, bankHolidays: ISODate[] = []): { lines: string[]; worsening: number } {
+  const { lines, worsening } = strainComparison(profile, snapshot, plan, bankHolidays);
+  return { lines, worsening };
 }

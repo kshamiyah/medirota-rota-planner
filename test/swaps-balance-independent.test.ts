@@ -234,7 +234,7 @@ describe('independent: same-day swap owes one long day', () => {
     work(snapshot, 'rowan', payBack, 'longDay', 'Long cover');
     const blocked = findSwaps(profile, snapshot, settings, stage2Request('rowan', [on], { today: '2026-11-04' }));
     expect(blocked.plans.some(plan => plan.chains.some(chain => chain.sameDay && chain.links[1].staffId === 'ellis'))).toBe(false);
-    expect(blocked.ruledOut.some(item => /no long days to pay back 1 long days/i.test(item.reason))).toBe(true);
+    expect(blocked.ruledOut.some(item => /no long days to pay back 1 long day/i.test(item.reason))).toBe(true);
   });
 });
 

@@ -102,7 +102,10 @@ export function analyseLeaveCheck(profile: Profile, snapshot: RotaSnapshot, swap
   const importedWeeks = new Set(Object.keys(snapshot.importedAt));
   const countedDays = [...new Set(dates)].filter(date => date >= today && importedWeeks.has(addDays(date, -weekday(date)))).length;
   let cost = `${countPhrase(countedDays, 'day')} off for ${summary.requestAsLeave.length} ${summary.requestAsLeave.length === 1 ? 'day' : 'days'} of annual leave and ${summary.swapCount} ${summary.swapCount === 1 ? 'swap' : 'swaps'}`;
-  if (summary.sortByHand.length) cost += `, ${countPhrase(summary.sortByHand.length, 'part shift')} to sort out`;
+  const partShifts = summary.sortByHand.filter(item => staffDays[item.date]?.status === 'partShift').length;
+  const todayShifts = summary.sortByHand.length - partShifts;
+  if (partShifts) cost += `, ${countPhrase(partShifts, 'part shift')} to sort out`;
+  if (todayShifts) cost += `, ${countPhrase(todayShifts, 'shift')} today to sort out by hand`;
   if (summary.extraShiftsToHandBack.length) cost += `, ${countPhrase(summary.extraShiftsToHandBack.length, 'extra shift')} to hand back`;
   return { cost, outsideCount, days: rows, othersOff: othersOff.length ? othersOff : ['Nobody else off'], minimum: minimum.length ? minimum : ['No day drops below the minimum.'] };
 }

@@ -26,7 +26,7 @@ describe('swap result sharing', () => {
     expect(content.sections[0].rows[0]).toMatchObject({ number: 1, ask: ['Dr Ellis'], instead: 'Mon 13 Apr (Long day)' });
     expect(text).toContain('*Swap options for Dr Rowan*');
     expect(text).toContain('Long day on *Wed 8 Apr* (Delivery Suite)');
-    expect(text).toContain('*1. Dr Ellis*\nYou work: Mon 13 Apr (Long day)');
+    expect(text).toContain('*1. Dr Ellis*\nDr Ellis covers you. You give back Dr Ellis\'s long day on Mon 13 Apr.\nYou work: Mon 13 Apr (Long day)');
     expect(text).toContain('*2. Dr Ellis + Dr Hart*');
     expect(text).toContain("Dr Hart works Dr Ellis's Wed 8 Apr");
     expect(text).toContain("You work Dr Hart's Wed 8 Apr");
@@ -37,7 +37,7 @@ describe('swap result sharing', () => {
     expect(text).not.toContain('\n\n\n*Ask two people*');
   });
 
-  it('omits the doctor name on one-person training and NWD notes, and keeps it on 2+ person rows', () => {
+  it('always names the colleague who misses training', () => {
     const trainingOne: SwapPlan = { ...plan(['rowan', 'hart'], ['2026-04-08']), missedTraining: [{ staffId: 'hart', date: '2026-04-08' }] };
     const trainingTwo: SwapPlan = {
       ...plan(['rowan', 'ellis', 'hart'], ['2026-04-08']),
@@ -80,22 +80,20 @@ describe('swap result sharing', () => {
     const nwd = makeShareContent(input([nwdOne], { limit: 'all' }));
     const mixed = makeShareContent(input([mixedOne], { limit: 'all' }));
     const two = makeShareContent(input([trainingTwo], { limit: 'all' }));
-    expect(training.sections[0].rows[0].notes).toContain('Misses training on Wed 8 Apr');
-    expect(training.sections[0].rows[0].notes.some(note => note.includes('Dr Hart'))).toBe(false);
-    expect(shareText(training)).toContain('Misses training on Wed 8 Apr');
-    expect(shareText(training)).not.toContain('Dr Hart: Misses training');
-    expect(nwd.sections[0].rows[0].sameDay).toBe('Same-day swap: they work your long day, leaving one day job without a doctor; it needs leave from someone, or the coordinator to release it (MAU CT)');
+    expect(training.sections[0].rows[0].notes).toContain('⚠️ Dr Hart misses training on Wed 8 Apr');
+    expect(shareText(training)).toContain('⚠️ Dr Hart misses training on Wed 8 Apr');
+    expect(nwd.sections[0].rows[0].sameDay).toBe('Same-day swap: they work your long day, leaving one day job without a doctor; you request it as leave, or the coordinator releases it (MAU CT)');
     expect(nwd.sections[0].rows[0].notes.some(note => note.includes('Dr Moss'))).toBe(false);
-    expect(shareText(nwd)).toContain('1. *Dr Moss*: Same-day swap: they work your long day, leaving one day job without a doctor; it needs leave from someone, or the coordinator to release it (MAU CT)');
+    expect(shareText(nwd)).toContain('1. *Dr Moss*: Same-day swap: they work your long day, leaving one day job without a doctor; you request it as leave, or the coordinator releases it (MAU CT)');
     expect(shareText(nwd)).not.toContain('Dr Moss works your long day');
-    expect(mixed.sections[0].rows[0].notes).toContain('Tue 7 Apr: Same-day swap: they work your long day, leaving one day job without a doctor; it needs leave from someone, or the coordinator to release it (MAU CT)');
+    expect(mixed.sections[0].rows[0].notes).toContain('Tue 7 Apr: Same-day swap: they work your long day, leaving one day job without a doctor; you request it as leave, or the coordinator releases it (MAU CT)');
     expect(mixed.sections[0].rows[0].notes.some(note => note.includes('Dr Vale'))).toBe(false);
     expect(two.sections[0].rows[0].notes).toEqual([
-      'Dr Ellis: Misses training on Wed 8 Apr',
-      'Dr Hart: Misses training on Tue 14 Apr',
+      '⚠️ Dr Ellis misses training on Wed 8 Apr',
+      '⚠️ Dr Hart misses training on Tue 14 Apr',
     ]);
-    expect(shareText(two)).toContain('Dr Ellis: Misses training on Wed 8 Apr');
-    expect(shareText(two)).toContain('Dr Hart: Misses training on Tue 14 Apr');
+    expect(shareText(two)).toContain('⚠️ Dr Ellis misses training on Wed 8 Apr');
+    expect(shareText(two)).toContain('⚠️ Dr Hart misses training on Tue 14 Apr');
   });
 
   it('groups same-person options into Or dates and numbers rows straight through', () => {

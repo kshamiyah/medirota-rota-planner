@@ -5,30 +5,38 @@ import { validate } from './validate';
 import type { Assignment, ISODate, Profile, Rule, ShiftType } from './types';
 
 export interface LocumDay { date: ISODate; before: DayStrain; after: DayStrain; }
-export interface LocumCheck { staffId: string; shift: ShiftType; date: ISODate; verdict: string; warnings: string[]; days: LocumDay[]; worsening: number; free: boolean; }
+export interface LocumCheck { staffId: string; shift: ShiftType; date: ISODate; verdict: string; warnings: string[]; days: LocumDay[]; worsening: number; free: boolean; workingActivity?: string; bankHoliday: boolean; }
 function isInPost(profile: Profile, staffId: string, date: ISODate): boolean {
   const staff = profile.staff.find(person => person.id === staffId);
   return !!staff && (!staff.startDate || date >= staff.startDate) && (!staff.endDate || date <= staff.endDate);
 }
 function isImported(snapshot: RotaSnapshot, date: ISODate): boolean { return !!snapshot.importedAt[addDays(date, -weekday(date))]; }
-function overlapsExisting(profile: Profile, snapshot: RotaSnapshot, staffId: string, date: ISODate, shift: ShiftType): boolean {
+function overlappingShift(profile: Profile, snapshot: RotaSnapshot, staffId: string, date: ISODate, shift: ShiftType): { activity: string; date: ISODate } | undefined {
   const proposed = shiftInterval(date, shift), padded = { start: proposed.start - 60, end: proposed.end + 60 };
   for (const shiftDate of [addDays(date,-1),date,addDays(date,1)]) {
     const day = snapshot.days[staffId]?.[shiftDate];
     if (!day || !['night','longDay','partShift','dayJob'].includes(day.status)) continue;
     const selected = profile.shiftTypes.find(item => item.name.toLocaleLowerCase('en-GB') === (day.activity ?? '').toLocaleLowerCase('en-GB') || item.id.toLocaleLowerCase('en-GB') === (day.activity ?? '').toLocaleLowerCase('en-GB'))
-      ?? profile.shiftTypes.find(item => day.status === 'night' ? item.end <= item.start || /night/i.test(`${item.id} ${item.name}`) : /long/i.test(`${item.id} ${item.name}`))
-      ?? profile.shiftTypes[0];
+      ?? profile.shiftTypes.find(item => day.status === 'night' ? item.end <= item.start || /night/i.test(`${item.id} ${item.name}`)
+        : day.status === 'longDay' ? /long/i.test(`${item.id} ${item.name}`)
+        : /day|normal|clinic|part/i.test(`${item.id} ${item.name}`) && !/long/i.test(`${item.id} ${item.name}`) && item.end > item.start)
+      ?? profile.shiftTypes.find(item => item.end > item.start) ?? profile.shiftTypes[0];
     if (!selected) continue;
     const raw = shiftInterval(shiftDate,selected), existing = {start:raw.start-60,end:raw.end+60};
-    if (padded.start < existing.end && existing.start < padded.end) return true;
+    if (padded.start < existing.end && existing.start < padded.end) return { activity: day.activity || selected.name, date: shiftDate };
   }
-  return false;
+  return undefined;
+}
+export function locumOverlappingActivity(profile: Profile, snapshot: RotaSnapshot, staffId: string, date: ISODate, shift: ShiftType): string | undefined {
+  return overlappingShift(profile, snapshot, staffId, date, shift)?.activity;
+}
+export function locumOverlappingShift(profile: Profile, snapshot: RotaSnapshot, staffId: string, date: ISODate, shift: ShiftType): { activity: string; date: ISODate } | undefined {
+  return overlappingShift(profile, snapshot, staffId, date, shift);
 }
 function isFree(profile: Profile, snapshot: RotaSnapshot, settings: SwapSettings, staffId: string, date: ISODate, shift: ShiftType): boolean {
   const status = snapshot.days[staffId]?.[date]?.status;
   const available = isInPost(profile,staffId,date) && isImported(snapshot,date) && (status === 'zero' || (settings.bankHolidays.includes(date) && (!status || status === 'blank')));
-  return available && !overlapsExisting(profile,snapshot,staffId,date,shift);
+  return available && !overlappingShift(profile,snapshot,staffId,date,shift);
 }
 function assignmentFor(profile: Profile, snapshot: RotaSnapshot, staffId: string, date: ISODate, shift: ShiftType): Assignment {
   const existing = snapshotAssignments(profile,snapshot,[date]).assignments.find(a => a.staffId === staffId);
@@ -82,6 +90,8 @@ function worst(days: DayStrain[]): DayStrain { return days.reduce((a,b) => strai
 function readableDate(date: ISODate): string { return new Date(`${date}T00:00:00Z`).toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short',timeZone:'UTC'}); }
 
 export function checkLocumDate(profile: Profile, snapshot: RotaSnapshot, settings: SwapSettings, staffId: string, date: ISODate, shift: ShiftType): LocumCheck {
+  const working = overlappingShift(profile, snapshot, staffId, date, shift);
+  const workingActivity = working?.activity;
   const from = addDays(date,-35), to = addDays(date,35);
   const usual = profile.shiftTypes.find(item => item.id === shift.id);
   const edited = !usual || usual.start !== shift.start || usual.end !== shift.end || usual.hours !== shift.hours;
@@ -120,8 +130,8 @@ export function checkLocumDate(profile: Profile, snapshot: RotaSnapshot, setting
   const bandRank=(band:StrainBand)=>band==='Very tired'?2:band==='Tired'?1:0;
   const worsened=days.filter(day=>day.date>=date&&bandRank(day.after.band)>bandRank(day.before.band)).map(day=>day.after);
   const worstWorsened=worsened.length?worst(worsened):undefined;
-  const verdict=!worstWorsened ? (restDays?'Fine: lands after a rest, days off after it':'Fine: no added strain') : `${worstWorsened.band} on ${readableDate(worstWorsened.date)}: ${worstWorsened.reason ?? 'Busy run of shifts'}`;
-  return {staffId,shift,date,verdict,warnings,days,worsening,free:isFree(profile,snapshot,settings,staffId,date,shift)};
+  const verdict=working ? `Not free: you're working ${working.activity} on ${readableDate(working.date)}` : !worstWorsened ? (restDays?'Fine: lands after a rest, days off after it':'Fine: no added strain') : `${worstWorsened.band} on ${readableDate(worstWorsened.date)}: ${worstWorsened.reason ?? 'Busy run of shifts'}`;
+  return {staffId,shift,date,verdict,warnings:workingActivity ? warnings.filter(warning => !warning.startsWith('Two shifts at once')) : warnings,days,worsening,free:isFree(profile,snapshot,settings,staffId,date,shift),...(workingActivity ? {workingActivity} : {}),bankHoliday:settings.bankHolidays.includes(date)};
 }
 
 const endRank=(band:string)=>band==='Very tired'?2:band==='Tired'?1:0;
@@ -130,6 +140,6 @@ export function bestLocumDates(profile: Profile, snapshot: RotaSnapshot, setting
     .map(date=>checkLocumDate(profile,snapshot,settings,staffId,date,shift))
     // Owner, 27 November 2026: easiest result first. Clean dates, then how the person ends up (Fine, Tired, Very tired), then the smallest change.
     .map(check=>({check,end:worst(check.days.filter(day=>day.date>=check.date).map(day=>day.after))}))
-    .sort((a,b)=>Number(a.check.warnings.length>0)-Number(b.check.warnings.length>0)||endRank(a.end.band)-endRank(b.end.band)||a.check.worsening-b.check.worsening||strainSeverity(a.end)-strainSeverity(b.end)||a.check.date.localeCompare(b.check.date))
+    .sort((a,b)=>endRank(a.end.band)-endRank(b.end.band)||Number(a.check.warnings.length>0)-Number(b.check.warnings.length>0)||a.check.worsening-b.check.worsening||a.check.date.localeCompare(b.check.date))
     .map(item=>item.check);
 }

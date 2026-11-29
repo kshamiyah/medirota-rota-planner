@@ -46,7 +46,8 @@ describe('Stage 7 independent engine acceptance', () => {
   it('rejects the NWD pair at six of seven with the activity and numbers', () => {
     const { result } = run('sameBelow');
     expect(result.plans).toHaveLength(0);
-    expect(result.ruledOut.find(item => item.staffId === 'ellis')).toMatchObject({ group: 'working', reason: "Leave on their MAU CT day would leave 6 of 7 working, so it's likely to be refused" });
+    expect(result.ruledOut.find(item => item.staffId === 'ellis')).toMatchObject({ group: 'working', reason: "Leave on their MAU CT day would leave 6 of 7 working, so it's likely to be refused on 2026-12-07" });
+    expect(result.ruledOut.find(item => item.staffId === 'ellis')).toMatchObject({ group: 'working', reason: "Leave on their MAU CT day would leave 6 of 7 working, so it's likely to be refused on 2026-12-07" });
   });
   it.each(['weekend', 'bankHoliday', 'morning', 'afternoon', 'noSessions'] as const)('rules out %s as working', kind => {
     const { result } = run(kind);
@@ -88,6 +89,12 @@ describe('Stage 7 independent engine acceptance', () => {
   });
   it.each(['requesterTraining', 'nightDate', 'mandatoryRest'] as const)('keeps %s blocking', kind => {
     expect(run(kind).result.plans).toHaveLength(0);
+  });
+  it('keeps requester training blocking and names its date when a colleague is also training', () => {
+    const { result } = run('requesterTraining');
+    expect(result.ruledOut.find(item => item.staffId === 'ellis')).toMatchObject({
+      group: 'other', reason: 'Training on 2026-12-14',
+    });
   });
   it('keeps recommended night rest training as an alert rather than a missed-training note', () => {
     const { result } = run('recommendedRest');
@@ -144,10 +151,9 @@ describe('Stage 7 independent engine acceptance', () => {
       expect(text).toContain('Same-day swap');
       expect(text).toContain("You work Dr Ellis's long day Mon 14 Dec to make it equal");
     } else {
-      expect(text).toContain('Misses training on Mon 7 Dec');
-      expect(text).not.toContain('Dr Ellis: Misses training');
+      expect(text).toContain('Dr Ellis misses training on Mon 7 Dec');
     }
-    expect(text).not.toContain('⚠');
+    if (kind !== 'sameAt') expect(text).toContain('⚠️');
   });
   it('hides NWD and missed-training plans independently and updates filter counts and share', () => {
     const { ws, result } = run('ranking');
@@ -164,10 +170,10 @@ describe('Stage 7 independent engine acceptance', () => {
     const shareInput = { plans, filter: 'all' as const, requesterId: 'rowan', requesterName: 'Dr Rowan', nameFor: (id: string) => ws.profile.staff.find(person => person.id === id)!.name, covered: result.clashes, existingShortages: [] as { date: string; doctors: number; minimum: number }[], limit: 'all' as const };
     const hiddenSameDay = shareText(makeShareContent({ ...shareInput, hides: { hideSameDay: true } }));
     expect(hiddenSameDay).not.toContain('Same-day swap');
-    expect(hiddenSameDay).toContain('Misses training');
+    expect(hiddenSameDay).toContain('⚠️ Dr Ellis misses training');
     const hiddenTraining = shareText(makeShareContent({ ...shareInput, hides: { hideMissedTraining: true } }));
     expect(hiddenTraining).toContain('Same-day swap');
-    expect(hiddenTraining).not.toContain('Misses training');
+    expect(hiddenTraining).not.toContain('misses training');
     const both = makeShareContent({ ...shareInput, hides: { hideSameDay: true, hideMissedTraining: true }, limit: 5 });
     expect(both.sections.flatMap(section => section.rows)).toHaveLength(1);
     expect(both.more).toBe(0);

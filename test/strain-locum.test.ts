@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { readFileSync } from 'node:fs';
 import { addDays } from '../src/engine/calendar';
 import { bestLocumDates, checkLocumDate } from '../src/engine/locum';
 import { STRAIN_SETTINGS, strainDays, swapStrainLines } from '../src/engine/strain';
 import { optionRows } from '../src/app/swapResultsView';
+import { DayStrip } from '../src/app/pages/LocumCheck';
 import type { SwapPlan } from '../src/engine/swaps';
 import { blankSnapshot, off, stage2Profile, stage2Settings, work } from './swaps-stage2-helpers';
 
@@ -59,6 +63,50 @@ describe('locum checker', () => {
     expect(result.warnings).toEqual(['5 nights in a row (limit 4)']);
     expect(result.days).toHaveLength(15);
     expect(result.days[7].after.band).not.toBe('Fine');
+  });
+
+  it('treats overlapping day jobs as not free without a simultaneous-shifts warning', () => {
+    const profile = stage2Profile(['a'], ['Ward']);
+    const snapshot = blankSnapshot(['a'], 8);
+    const date = '2026-11-10';
+    work(snapshot, 'a', date, 'dayJob', 'Clinic day job');
+    const result = checkLocumDate(profile, snapshot, stage2Settings(), 'a', date, profile.shiftTypes[1]!);
+    expect(result.free).toBe(false);
+    expect(result.verdict).toBe("Not free: you're working Clinic day job on Tue 10 Nov");
+    expect(result.warnings.some(warning => warning.startsWith('Two shifts at once'))).toBe(false);
+  });
+
+  it('treats the morning a night ends as working time', () => {
+    const profile = stage2Profile(['a'], ['Ward']);
+    const snapshot = blankSnapshot(['a'], 8);
+    work(snapshot, 'a', '2026-11-09', 'night', 'Night');
+    const result = checkLocumDate(profile, snapshot, stage2Settings(), 'a', '2026-11-10', profile.shiftTypes[1]!);
+    expect(result.free).toBe(false);
+    expect(result.verdict).toBe("Not free: you're working Night on Mon 9 Nov");
+    expect(result.warnings.some(warning => warning.startsWith('Two shifts at once'))).toBe(false);
+  });
+
+  it('marks bank holidays in shared locum results and keeps worked dates out of ranges', () => {
+    const profile = stage2Profile(['a'], ['Ward']);
+    const snapshot = blankSnapshot(['a'], 8);
+    const holiday = '2026-11-10';
+    work(snapshot, 'a', holiday, 'longDay', 'Long day');
+    const settings = stage2Settings({ bankHolidays: [holiday] });
+    const one = checkLocumDate(profile, snapshot, settings, 'a', holiday, profile.shiftTypes[0]!);
+    expect(one.bankHoliday).toBe(true);
+    expect(bestLocumDates(profile, snapshot, settings, 'a', holiday, holiday, profile.shiftTypes[0]!)).toEqual([]);
+  });
+
+  it('fits the 15-day strip on a 390 px phone and marks the checked date in view', () => {
+    const profile = stage2Profile(['a'], ['Ward']);
+    const snapshot = blankSnapshot(['a'], 8);
+    const result = checkLocumDate(profile, snapshot, stage2Settings(), 'a', '2026-11-10', profile.shiftTypes[0]);
+    const html = renderToStaticMarkup(createElement(DayStrip, { result }));
+    expect(html).toContain('aria-current="date"');
+    expect(html).toContain('class="strain-day strain-fine strain-day-selected"');
+    const css = readFileSync(new URL('../src/app/styles.css', import.meta.url), 'utf8');
+    expect(css).toContain('grid-template-columns:repeat(8,minmax(0,1fr))');
+    expect(css).toContain('width:100%');
   });
 
   it('lists only explicit free days and ranks clean dates before warned dates', () => {

@@ -1,7 +1,7 @@
-import { optionNotes, ownLeaveText, payBackSentences, SAME_DAY_EXPLANATION } from './swapResultsView';
+import { optionBadge, optionContacts, optionHeadline, optionNotes, ownLeaveText, payBackSentences, SAME_DAY_EXPLANATION, twoStepLines } from './swapResultsView';
 import type { ISODate, Profile } from '../engine/types';
 import type { RotaSnapshot } from '../engine/swaps';
-import { swapStrainLines } from '../engine/strain';
+import { swapStrainLines, swapStrainScore } from '../engine/strain';
 import type { DayJobSwapGroup } from './dayJobSwaps';
 import type { SwapPlan, SwapUnit } from '../engine/swaps';
 import { completePlansFirst, partialCoverageTitle, planMatchesFilter, visibleSwapPlans, type SwapPlanFilter, type SwapResultHides } from './swapsView';
@@ -11,6 +11,8 @@ export interface ShareRow {
   number: number;
   people: number;
   ask: string[];
+  /** The same plain sentence as the page card and chat. */
+  headline: string;
   steps: string[];
   instead: string;
   keptTogether: boolean;
@@ -32,6 +34,8 @@ export interface ShareContent {
   existingShortageLines: string[];
   extraShiftsToHandBack: string[];
   sections: { title: string; rows: ShareRow[] }[];
+  /** Two-step options after the normal ones, each with both steps in order. */
+  twoSteps?: { number: string; ask: string[]; headline: string; lines: string[]; strain: string[]; alerts?: string }[];
   more: number;
   /** True when All shown still cannot include unloaded search pages. */
   moreExistUnloaded?: boolean;
@@ -39,9 +43,11 @@ export interface ShareContent {
 }
 export interface ShareInput {
   plans: SwapPlan[];
+  twoStepPlans?: SwapPlan[];
   filter: SwapPlanFilter;
   hides?: SwapResultHides;
   requesterId: string;
+  leaveType?: 'annual' | 'study';
   requesterName: string;
   nameFor: (staffId: string) => string;
   covered: { dates: ISODate[]; activity: string; kind: SwapUnit['kind'] }[];
@@ -292,11 +298,11 @@ export function makeShareContent(input: ShareInput): ShareContent {
         const date = formatShareDate(chain.links[0].gives.dates[0], requestedYear);
         // One-person rows already name the doctor in the ask line; keep the name on 2+ person rows.
         return best.people > 1
-          ? `${date}: ${input.nameFor(chain.links[1].staffId)} works your long day; you take their ${activity} and request it as annual leave`
+          ? `${date}: ${input.nameFor(chain.links[1].staffId)} works your long day; you take their ${activity} and request it as ${input.leaveType ?? 'annual'} leave`
           : `${date}: ${SAME_DAY_EXPLANATION} (${activity})`;
       }) : []),
       ...optionNotes(best, input.requesterId, input.nameFor, date => formatShareDate(date, requestedYear)).filter(note => note !== SAME_DAY_EXPLANATION),
-      ...(input.strain ? swapStrainLines(input.strain.profile,input.strain.snapshot,best,input.strain.bankHolidays).lines : []),
+      ...(input.strain ? group.map((plan, optionIndex) => `Option ${optionIndex + 1}: ${swapStrainScore(input.strain!.profile, input.strain!.snapshot, plan, input.strain!.bankHolidays, input.requesterId).line}`) : []),
     ];
     const alternativeOptions = allAlternatives ? distinct.options.slice(1) : distinct.options.slice(1, 4);
     const row: ShareRow = {
@@ -305,6 +311,7 @@ export function makeShareContent(input: ShareInput): ShareContent {
       number: ++number,
       people: size,
       ask: askNames(best, input),
+      headline: optionHeadline(best, input.requesterId, input.nameFor),
       steps: best.people > 1 ? stepsFor(best, input, requestedYear) : [],
       instead: sameDay ?? (best.people === 1 ? `${partialCoverageTitle(best, input.requesterId) ? `${partialCoverageTitle(best, input.requesterId)}: ` : ''}${datesForDisplay(best, input.requesterId, requestedYear)}` : ''),
       keptTogether: Boolean((best.blockLength || best.wholeWeekend) && best.chains.some(chain => chain.links.some(link => link.gives.kind !== 'nightBlock'))),
@@ -325,6 +332,14 @@ export function makeShareContent(input: ShareInput): ShareContent {
     return true;
   }).map(item => item.row) })).filter(section => section.rows.length);
   const more = Math.max(0, filtered.length - represented);
+  const twoSteps = (input.twoStepPlans ?? []).slice(0, visibleCount).map((plan, index) => ({
+    number: `T${index + 1}`,
+    ask: optionContacts(plan, input.requesterId).map(input.nameFor),
+    headline: optionHeadline(plan, input.requesterId, input.nameFor),
+    lines: twoStepLines(plan, input.requesterId, input.nameFor, date => formatShareDate(date, requestedYear), input.leaveType ?? 'annual'),
+    strain: input.strain ? [swapStrainScore(input.strain.profile, input.strain.snapshot, plan, input.strain.bankHolidays, input.requesterId).line] : [],
+    ...(optionBadge(plan) !== 'No alerts' ? { alerts: optionBadge(plan) } : {}),
+  }));
   return {
     heading: 'SWAP OPTIONS',
     subheading: input.requesterName,
@@ -336,6 +351,7 @@ export function makeShareContent(input: ShareInput): ShareContent {
     existingShortageLines,
     extraShiftsToHandBack,
     sections,
+    ...(twoSteps.length ? { twoSteps } : {}),
     more,
     ...(input.limit === 'all' && input.searchIncomplete ? { moreExistUnloaded: true } : {}),
     rotaDate: input.importedAt ? formatShareDate(input.importedAt.slice(0, 10), requestedYear) : 'date unavailable',
@@ -358,18 +374,26 @@ export function shareText(content: ShareContent): string {
     out.push('', `*${section.title}*`, '');
     section.rows.forEach((row, index) => {
       if (row.sameDay) {
-        out.push(`${row.number}. *${row.ask[0]}*: ${row.sameDay}`);
+        out.push(`${row.number}. *${row.ask[0]}*: ${row.sameDay}`, row.headline);
       } else if (row.people === 1) {
         const work = row.keptTogether && row.instead.endsWith(')') ? `${row.instead.slice(0, -1)}, kept together)` : row.instead;
-        out.push(`*${row.number}. ${row.ask[0]}*`, `You work: ${work}`);
+        out.push(`*${row.number}. ${row.ask[0]}*`, row.headline, `You work: ${work}`);
       } else {
-        out.push(`*${row.number}. ${row.ask.join(' + ')}*`, ...row.steps);
+        out.push(`*${row.number}. ${row.ask.join(' + ')}*`, row.headline, ...row.steps);
         if (row.keptTogether) out.push('Kept together.');
       }
       out.push(...row.notes);
       out.push(...alternativeLines(row.alternatives));
       if (row.status.startsWith('⚠')) out.push(`⚠️ ${row.reason}`);
       if (index < section.rows.length - 1) out.push('');
+    });
+  }
+  if (content.twoSteps?.length) {
+    out.push('', '*Two steps*', '');
+    content.twoSteps.forEach((row, index) => {
+      out.push(`*${row.number}. ${row.ask.join(' + ')}*`, row.headline, ...row.lines, ...row.strain);
+      if (row.alerts) out.push(`⚠️ ${row.alerts}`);
+      if (index < content.twoSteps!.length - 1) out.push('');
     });
   }
   const moreLine = shareMoreLine(content);

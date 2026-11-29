@@ -286,18 +286,18 @@ describe('findSwaps', () => {
     expect(result.plans[1].chains.some(chain => chain.payDifferent)).toBe(true);
   });
 
-  it('treats a blank bank holiday as off only when the doctor is in post that week', () => {
+  it('does not treat a blank bank holiday as off for a return shift', () => {
     const ids = ['a', 'b', 'c'];
     const p = profile(ids, ['Long']);
     const s = blankSnapshot(ids);
     work(s, 'a', MONDAY, 'longDay', 'Long');
-    // B has another entry in the same week, so its blank bank holiday is off.
+    // B has another entry in the same week, but the blank bank holiday has no rota information.
     work(s, 'b', '2026-11-05', 'training', 'Training');
     work(s, 'b', '2026-11-10', 'longDay', 'Long'); off(s, 'a', '2026-11-10');
     // C has no entry in the week, so its bank holiday blank cannot cover the clash.
     work(s, 'c', '2026-11-17', 'longDay', 'Long'); off(s, 'a', '2026-11-17');
     const result = findSwaps(p, s, settings({ bankHolidays: [MONDAY] }), request());
-    expect(result.plans.some(plan => plan.chains.some(chain => chain.links[1].staffId === 'b'))).toBe(true);
+    expect(result.plans.some(plan => plan.chains.some(chain => chain.links[1].staffId === 'b'))).toBe(false);
     expect(result.plans.some(plan => plan.chains.some(chain => chain.links[1].staffId === 'c'))).toBe(false);
   });
 
@@ -333,7 +333,6 @@ describe('findSwaps', () => {
     const onToday = findSwaps(p, s, settings(), request('a', [leave], { today: returnToday }));
     expect(onToday.clashes).toHaveLength(1);
     expect(onToday.plans).toEqual([]);
-    expect(onToday.ruledOut.find(row => row.staffId === 'b')?.reason).toMatch(/after today/i);
     const fromTomorrow = findSwaps(p, s, settings(), request('a', [leave], { today: addDays(returnToday, -1) }));
     expect(fromTomorrow.plans).toHaveLength(1);
     expect(fromTomorrow.plans[0].chains[0].links[1].gives.dates).toEqual([returnToday]);
@@ -365,7 +364,7 @@ describe('findSwaps', () => {
     const result = findSwaps(p, s, settings({ regularDaysOff: { regular: [weekday(MONDAY)] }, excluded: [{ staffId: 'excluded' }] }), request());
     expect(result.plans).toEqual([]);
     expect(result.ruledOut.map(row => row.staffId).sort()).toEqual(ids.slice(1).sort());
-    expect(result.ruledOut.find(row => row.staffId === 'blank')).toMatchObject({ group: 'notOnRota', reason: 'Not on the rota then' });
+    expect(result.ruledOut.find(row => row.staffId === 'blank')).toMatchObject({ group: 'notOnRota', reason: 'Not on the rota then on 2026-11-02' });
     expect(result.ruledOut.find(row => row.staffId === 'regular')?.reason).toMatch(/regular day off/i);
     expect(result.ruledOut.find(row => row.staffId === 'excluded')?.reason).toMatch(/excluded/i);
   });

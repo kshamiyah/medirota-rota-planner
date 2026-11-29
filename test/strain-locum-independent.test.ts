@@ -9,13 +9,13 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { addDays, dateRange, weekday } from '../src/engine/calendar';
-import { STRAIN_SETTINGS, strainDays, swapStrainLines, type DayStrain, type StrainBand } from '../src/engine/strain';
+import { STRAIN_SETTINGS, strainDays, summariseSwapStrainChanges, swapStrainLines, swapStrainScore, type DayStrain, type StrainBand } from '../src/engine/strain';
 import { bestLocumDates, checkLocumDate } from '../src/engine/locum';
 import { rankPayBackSets, type PayBackShift, type RotaSnapshot, type SnapshotDay, type SwapPlan, type SwapSettings } from '../src/engine/swaps';
 import { optionRows } from '../src/app/swapResultsView';
 import { makeShareContent, shareText } from '../src/app/swapShare';
 import { completePlansFirst } from '../src/app/swapsView';
-import { SwapOptionList } from '../src/app/pages/FindSwaps';
+import { SwapOptionDetail, SwapOptionList } from '../src/app/pages/FindSwaps';
 import { LocumCheckPage } from '../src/app/pages/LocumCheck';
 import { emptyWorkspace, replaceWorkspace, type Workspace } from '../src/app/store';
 import type { Profile, Rule, ShiftType } from '../src/engine/types';
@@ -186,7 +186,7 @@ describe('status and reasons', () => {
     const firstOff = ellis.get('2026-11-16')!;
     expect(firstOff.band).not.toBe('Fine');
     expect(firstOff.reason).toBe('Still tired from the last few days');
-    const allowed = /^(\d+(st|nd|rd|th) (night|working day) in a row|Nights cutting your sleep|Catching up on sleep after nights, about (half )?a night's sleep short|Long days close together|Busy run of shifts|Just off nights|Still tired from the last few days)$/;
+    const allowed = /^(\d+(st|nd|rd|th) (night|working day) in a row|Nights cutting your sleep|Catching up on sleep after nights, about (half )?a night's sleep short|Long shifts close together|Busy run of shifts|Just off nights|Still tired from the last few days)$/;
     for (const id of ids) for (const day of strainDays(profile, snapshot, id, MONDAY, addDays(MONDAY, 55))) {
       if (day.band === 'Fine') expect(day.reason).toBeUndefined();
       else expect(day.reason ?? '', `${id} ${day.date}`).toMatch(allowed);
@@ -210,7 +210,7 @@ describe('Find swaps strain lines and ranking', () => {
     chains: [{ links: [give('rowan', date), give('ellis', '2026-12-05')] }], people: 1, shiftsMoved: 2, cleared: [], remaining: [], warnings: [], ...patch,
   } as SwapPlan);
   const shapeOf = { Fine: '●', Tired: '▲', 'Very tired': '■' } as const;
-  const LINE = /^(Dr \w+): ([●▲■]) (Fine|Tired|Very tired) to ([●▲■]) (Fine|Tired|Very tired) \((\w{3} \d{1,2} \w{3})(: [^)]+)?\)$/;
+  const LINE = /^(Dr \w+): ([●▲■]) (Fine|Tired|Very tired) to ([●▲■]) (Fine|Tired|Very tired) on (\w{3} \d{1,2} \w{3})$/;
 
   it('a long day dropped straight after a night block shows that person going worse, once per person, with shapes', () => {
     const { snapshot, profile } = setup();
@@ -233,7 +233,7 @@ describe('Find swaps strain lines and ranking', () => {
     const { snapshot, profile } = setup();
     const strained = plan('2026-11-14'), gentle = plan('2026-11-28');
     expect(swapStrainLines(profile, snapshot, gentle).worsening).toBeLessThan(swapStrainLines(profile, snapshot, strained).worsening);
-    const rows = optionRows([strained, gentle], 'all', {}, false, undefined, { profile, snapshot });
+    const rows = optionRows([strained, gentle], 'all', {}, false, undefined, { profile, snapshot, requesterId: 'rowan' });
     expect(rows.map(row => row.plan)).toEqual([gentle, strained]);
     expect(rows.map(row => row.number)).toEqual([1, 2]);
     expect(optionRows([strained, gentle]).map(row => row.plan)).toEqual([strained, gentle]);
@@ -265,22 +265,58 @@ describe('Find swaps strain lines and ranking', () => {
     put(snapshot, 'ellis', '2026-12-12', 'ld');
     const strained = plan('2026-11-14');
     const gentle = { ...plan('2026-11-28'), chains: [{ links: [give('rowan', '2026-11-28'), give('ellis', '2026-12-12')] }] } as SwapPlan;
-    const rows = optionRows([strained, gentle], 'all', {}, false, undefined, { profile, snapshot });
+    const rows = optionRows([strained, gentle], 'all', {}, false, undefined, { profile, snapshot, requesterId: 'rowan' });
     expect(rows).toHaveLength(2);
     const html = renderToStaticMarkup(createElement(SwapOptionList, { rows, staff: profile.staff, requesterId: 'rowan', onSelect: () => {} }));
     const decode = (s: string) => s.replace(/&#x27;/g, "'").replace(/&amp;/g, '&');
     const pageLines = [...html.matchAll(/<small class="strain-line">([^<]*)<\/small>/g)].map(m => decode(m[1]!));
-    expect(pageLines).toEqual(rows.flatMap(row => row.strainLines ?? []));
+    expect(pageLines).toEqual(rows.map(row => row.strainLine));
     const nameFor = (id: string) => NAMES[id] ?? id;
     const text = shareText(makeShareContent({
       plans: rows.map(row => row.plan), filter: 'all', requesterId: 'rowan', requesterName: 'Dr Rowan', nameFor,
       covered: [{ dates: ['2026-11-14'], activity: PLACE, kind: 'longDay' }], existingShortages: [], limit: 'all',
       strain: { profile, snapshot, bankHolidays: [] },
     }));
-    // Options for the same colleague share one card, which shows the first option's lines.
-    for (const line of rows[0]!.strainLines!) expect(text).toContain(line);
-    const shownLines = text.split('\n').filter(line => LINE.test(line));
-    expect(shownLines).toEqual(rows[0]!.strainLines);
+    const scoreLines = rows.map(row => row.strainLine!);
+    for (const line of scoreLines) expect(text).toContain(line);
+    const shownLines = text.split('\n').filter(line => line.startsWith('Option ') && line.includes('Strain:'));
+    expect(shownLines).toHaveLength(rows.length);
+    expect(shownLines).toEqual(scoreLines.map((line, index) => `Option ${index + 1}: ${line}`));
+    expect(rows.map(row => row.strainScore)).toEqual(rows.map(row => swapStrainScore(profile, snapshot, row.plan, [], 'rowan').score));
+  });
+
+  it('keeps the one-line score on the option and per-person lines inside Show everyone\'s changes', () => {
+    const { snapshot, profile } = setup();
+    const selected = optionRows([plan('2026-11-14')], 'all', {}, false, undefined, { profile, snapshot })[0]!;
+    const html = renderToStaticMarkup(createElement(SwapOptionDetail, {
+      plan: selected.plan, index: 0, staff: profile.staff, requesterId: 'rowan', snapshot, settings: settingsFor(), profile,
+      leaveDates: [], decline: () => {}, findLongDay: () => {}, strainLines: selected.strainLines, strainLine: selected.strainLine,
+    }));
+    const decoded = html.replace(/&#x27;/g, "'").replace(/&amp;/g, '&');
+    const everyone = decoded.indexOf('<summary>Show everyone\'s changes</summary>');
+    expect(decoded).toContain(`<p class="strain-score">${selected.strainLine}</p>`);
+    expect(everyone).toBeGreaterThan(-1);
+    for (const line of selected.strainLines ?? []) expect(decoded.indexOf(line)).toBeGreaterThan(everyone);
+  });
+
+  it('scores options as Low, Medium or High from band changes and provides one explanatory line', () => {
+    const { snapshot, profile } = setup();
+    const low = swapStrainScore(profile, snapshot, { chains: [] });
+    expect(low.score).toBe('Low');
+    expect(low.line).toBe('Strain: 🟢 Low. No one ends up more tired.');
+    const medium = summariseSwapStrainChanges(profile, [{ staffId: 'rowan', before: 'Fine', after: 'Tired', date: 'Fri 4 Dec', reason: 'Busy run of shifts' }]);
+    expect(medium.score).toBe('Medium');
+    expect(medium.line).toBe('Strain: 🟡 Medium. Dr Rowan would be tired on Fri 4 Dec (busy run of shifts).');
+    const worst = summariseSwapStrainChanges(profile, [
+      { staffId: 'rowan', before: 'Fine', after: 'Tired', date: 'Thu 3 Dec', reason: 'Busy run of shifts' },
+      { staffId: 'ellis', before: 'Tired', after: 'Very tired', date: 'Fri 4 Dec', reason: '4th working day in a row' },
+      { staffId: 'hart', before: 'Fine', after: 'Tired', date: 'Sat 5 Dec', reason: 'Long days close together' },
+    ]);
+    expect(worst.score).toBe('High');
+    expect(worst.line).toBe('Strain: 🔴 High. Dr Ellis would be very tired on Fri 4 Dec (4th working day in a row), and 2 others would be more tired.');
+    const example = swapStrainScore(profile, snapshot, plan('2026-11-14'));
+    expect(example.score).toBe('High');
+    expect(example.line).toMatch(/^Strain: 🔴 High\. Dr Ellis would be very tired on /);
   });
 });
 
@@ -358,7 +394,7 @@ describe('locum checker: Is this date OK?', () => {
     const worsened = result.days.filter(day => rank(day.after.band) > rank(day.before.band)).map(day => readable(day.date));
     const alreadyTired = result.days.filter(day => day.date > '2026-11-11' && day.before.band !== 'Fine' && rank(day.after.band) === rank(day.before.band));
     expect(alreadyTired.length).toBeGreaterThan(0);
-    if (!worsened.length) expect(result.verdict).toMatch(/^Fine: /);
+    if (!worsened.length) expect(result.verdict).toMatch(/^(?:Fine: |Not free: )/);
     else expect(worsened).toContain(result.verdict.match(/ on (\w{3} \d{1,2} \w{3}):/)?.[1]);
     for (const day of alreadyTired) expect(result.verdict).not.toContain(readable(day.date));
   });
@@ -408,23 +444,22 @@ describe('locum checker: When’s best?', () => {
     expect(twilightDates).toContain('2026-11-13');
   });
 
-  it('puts clean dates before warned ones and ranks each group by strain', () => {
+  it('ranks by strain band, then warnings, worsening and date', () => {
     const snapshot = rotaFor(ids), profile = profileFor(ids, RULES);
     put(snapshot, 'rowan', '2026-11-07', 'ld');
     run(snapshot, 'rowan', '2026-11-09', 4, 'nt'); run(snapshot, 'rowan', '2026-11-13', 4, 'zero');
     run(snapshot, 'rowan', '2026-11-17', 1, 'zero'); run(snapshot, 'rowan', '2026-11-24', 2, 'zero');
     const results = bestLocumDates(profile, snapshot, settingsFor(), 'rowan', '2026-11-09', '2026-11-29', LONG);
     expect(results.length).toBeGreaterThan(3);
-    const firstWarned = results.findIndex(item => item.warnings.length > 0);
-    expect(firstWarned).toBeGreaterThan(1);
-    expect(results.slice(firstWarned).every(item => item.warnings.length > 0)).toBe(true);
-    // Owner, 27 November 2026: within each group, easiest end result first (Fine, Tired, Very tired), then the smallest change.
+    // Owner, 29 November 2026: easiest end result first, then warnings, worsening and date.
     const endRank = (item: typeof results[number]) => Math.max(...item.days.filter(day => day.date >= item.date).map(day => day.after.band === 'Very tired' ? 2 : day.after.band === 'Tired' ? 1 : 0));
-    for (const group of [results.slice(0, firstWarned), results.slice(firstWarned)])
-      for (let i = 1; i < group.length; i++) {
-        expect(endRank(group[i]!)).toBeGreaterThanOrEqual(endRank(group[i - 1]!));
-        if (endRank(group[i]!) === endRank(group[i - 1]!)) expect(group[i]!.worsening).toBeGreaterThanOrEqual(group[i - 1]!.worsening);
-      }
+    for (let i = 1; i < results.length; i++) {
+      const previous = results[i - 1]!, current = results[i]!;
+      expect(endRank(current)).toBeGreaterThanOrEqual(endRank(previous));
+      if (endRank(current) === endRank(previous)) expect(Number(current.warnings.length > 0)).toBeGreaterThanOrEqual(Number(previous.warnings.length > 0));
+      if (endRank(current) === endRank(previous) && Number(current.warnings.length > 0) === Number(previous.warnings.length > 0)) expect(current.worsening).toBeGreaterThanOrEqual(previous.worsening);
+      if (endRank(current) === endRank(previous) && Number(current.warnings.length > 0) === Number(previous.warnings.length > 0) && current.worsening === previous.worsening) expect(current.date.localeCompare(previous.date)).toBeGreaterThanOrEqual(0);
+    }
     expect(results.find(item => item.date === '2026-11-14')!.warnings).toEqual(['2 weekends in a row (limit 1 in 2)', 'Too soon after nights']);
     const nights = bestLocumDates(profile, snapshot, settingsFor(), 'rowan', '2026-11-09', '2026-11-29', NIGHT);
     expect(nights.find(item => item.date === '2026-11-13')!.warnings).toEqual(expect.arrayContaining(['5 nights in a row (limit 4)']));
@@ -448,13 +483,13 @@ describe('locum checker: When’s best?', () => {
 
 describe('Locum checker page', () => {
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); replaceWorkspace(emptyWorkspace()); });
-  async function renderPage(today: string, shape: (snapshot: RotaSnapshot) => void): Promise<string> {
+  async function renderPage(today: string, shape: (snapshot: RotaSnapshot) => void, bankHolidays: string[] = []): Promise<string> {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date(`${today}T12:00:00Z`));
     const ids = ['rowan', 'ellis', 'hart', 'moss'];
     const snapshot = rotaFor(ids), profile = profileFor(ids, RULES);
     shape(snapshot);
-    const ws: Workspace = { ...emptyWorkspace(), profile, me: 'rowan', swapFinder: { settings: settingsFor(), snapshot } } as Workspace;
+    const ws: Workspace = { ...emptyWorkspace(), profile, me: 'rowan', swapFinder: { settings: settingsFor({ bankHolidays }), snapshot } } as Workspace;
     replaceWorkspace(ws);
     // The minimal DOM has no <select> options list; React only reads it to mark the chosen option.
     const create = document.createElement.bind(document);
@@ -479,15 +514,27 @@ describe('Locum checker page', () => {
     expect(text).toContain('When’s best?');
     expect(text).toContain('This shows the pattern of the rota, not how anyone actually feels.');
     expect(text).toMatch(/[●▲■] (Fine|Tired|Very tired) to [●▲■] (Fine|Tired|Very tired)/);
-    expect(text).toContain('Second night in a row');
-    expect(text).not.toMatch(/\d+(st|nd|rd|th) (night|working day)/);
+    // Same strain.ts reasons as Find swaps and chat (lead, 28 November 2026).
+    expect(text).toContain('2nd night in a row');
+    expect(text).not.toContain('Second night in a row');
     expect(text).not.toMatch(/\d+\.\d|workload|debt/i);
   });
 
   it('words the verdict’s reason the same way as the strip', async () => {
     // Default shift is the night and the default date is today: a 3rd night after two.
     const text = await renderPage('2026-11-11', snapshot => { run(snapshot, 'rowan', '2026-11-09', 2, 'nt'); run(snapshot, 'rowan', '2026-11-11', 4, 'zero'); });
-    expect(text).toMatch(/Wednesday 11 November: (Tired|Very tired) on Wed 11 Nov: Third night in a row/);
-    expect(text).not.toMatch(/\d+(st|nd|rd|th) (night|working day)/);
+    expect(text).toContain('DateWed 11 Nov: Very tired on Wed 11 Nov: 3rd night in a row');
+    expect(text).not.toContain('Third night in a row');
+  });
+
+  it('labels a bank holiday beside the date on the page', async () => {
+    const text = await renderPage('2026-11-11', snapshot => { run(snapshot, 'rowan', '2026-11-09', 2, 'zero'); run(snapshot, 'rowan', '2026-11-12', 3, 'zero'); }, ['2026-11-11']);
+    expect(text).toContain('DateWed 11 Nov (bank holiday):');
+  });
+
+  it('explains when an in-post blank bank holiday is treated as a free day', async () => {
+    const date = '2026-11-11';
+    const text = await renderPage('2026-11-11', snapshot => { snapshot.days.rowan![date] = { status: 'blank' }; }, [date]);
+    expect(text).toContain('No rota information for you on Wed 11 Nov (bank holiday); treated as a bank holiday off.');
   });
 });

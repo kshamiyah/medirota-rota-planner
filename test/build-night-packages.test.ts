@@ -50,7 +50,7 @@ describe('night block packages', () => {
     off(fixture.snapshot, 'a', '2026-11-09');
     const result = findSwaps(fixture.profile, fixture.snapshot, fixture.settings, fixture.request);
     expect(result.plans).toHaveLength(0);
-    expect(result.ruledOut.some(item => item.reason.includes('no long days to pay back 1 long days'))).toBe(true);
+    expect(result.ruledOut.some(item => item.reason.includes('no long days to pay back 1 long day'))).toBe(true);
     const chain = { payDifferent: false, links: [
       { staffId: 'a', gives: { staffId: 'a', kind: 'nightBlock' as const, activity: 'Night cover', dates: ['2026-11-10', '2026-11-11'], dayType: 'weekday' as const, hours: 25 } },
       { staffId: 'b', gives: { staffId: 'b', kind: 'nightBlock' as const, activity: 'Night cover', dates: ['2026-11-24', '2026-11-25'], dayType: 'weekday' as const, hours: 25 } },

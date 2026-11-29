@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { addDays } from '../../engine/calendar';
 import { bestLocumDates, checkLocumDate, type LocumCheck } from '../../engine/locum';
+import { datesOutsideImports } from '../swapsView';
 import { useWorkspace } from '../store';
 
 const today = () => {
@@ -9,18 +10,16 @@ const today = () => {
 };
 const shape = (band: string) => band === 'Fine' ? '●' : band === 'Tired' ? '▲' : '■';
 const height = (band: string) => band === 'Fine' ? 18 : band === 'Tired' ? 34 : 52;
-const ordinalWords: Record<number,string> = { 2:'Second',3:'Third',4:'Fourth',5:'Fifth',6:'Sixth',7:'Seventh',8:'Eighth' };
-const wordReason = (reason?: string) => reason?.replace(/^(\d+)(?:st|nd|rd|th) (night|working day)/, (_match, number: string, subject: string) => `${ordinalWords[Number(number)] ?? number} ${subject}`);
 
-function DayStrip({ result }: { result: LocumCheck }) {
+export function DayStrip({ result }: { result: LocumCheck }) {
   return (
     <div className="strain-strip" aria-label="Strain before and after the locum shift">
       {result.days.map(day => (
-        <div className={`strain-day strain-${day.after.band.toLowerCase().replace(' ','-')}`} key={day.date} title={`${day.date}: ${day.before.band}${day.before.reason ? `, ${wordReason(day.before.reason)}` : ''} to ${day.after.band}${day.after.reason ? `, ${wordReason(day.after.reason)}` : ''}`}>
+        <div className={`strain-day strain-${day.after.band.toLowerCase().replace(' ','-')} ${day.date === result.date ? 'strain-day-selected' : ''}`} key={day.date} aria-current={day.date === result.date ? 'date' : undefined} title={`${day.date}: ${day.before.band}${day.before.reason ? `, ${day.before.reason}` : ''} to ${day.after.band}${day.after.reason ? `, ${day.after.reason}` : ''}`}>
           <b>{new Date(`${day.date}T12:00:00Z`).toLocaleDateString('en-GB',{weekday:'short',day:'numeric'})}</b>
           <i aria-hidden="true" style={{height:height(day.after.band)}}>{shape(day.after.band)}</i>
           <span>{shape(day.before.band)} {day.before.band} to {shape(day.after.band)} {day.after.band}</span>
-          {(day.before.reason || day.after.reason) && <small>{day.before.reason && `Before: ${wordReason(day.before.reason)}`}{day.before.reason && day.after.reason ? '; ' : ''}{day.after.reason && `After: ${wordReason(day.after.reason)}`}</small>}
+          {(day.before.reason || day.after.reason) && <small>{day.before.reason && `Before: ${day.before.reason}`}{day.before.reason && day.after.reason ? '; ' : ''}{day.after.reason && `After: ${day.after.reason}`}</small>}
         </div>
       ))}
     </div>
@@ -44,14 +43,21 @@ export function LocumCheckPage() {
   const results = useMemo(() => snapshot && shift && staffId && mode === 'range' ? bestLocumDates(workspace.profile,snapshot,workspace.swapFinder!.settings,staffId,from,to,shift) : [],[snapshot,shift,staffId,mode,from,to,workspace.profile,workspace.swapFinder]);
 
   if (!snapshot || !workspace.swapFinder) return <section><h1>Locum checker</h1><p>Import rota weeks to check an extra shift.</p></section>;
-  const renderResult = (item: LocumCheck) => (
+  const renderResult = (item: LocumCheck) => {
+    const person = workspace.profile.staff.find(staff => staff.id === staffId);
+    const day = snapshot.days[staffId]?.[item.date];
+    const missingBankHoliday = item.bankHoliday && (!day || day.status === 'blank') && !datesOutsideImports(snapshot, [item.date]).length &&
+      (!person?.startDate || person.startDate <= item.date) && (!person?.endDate || person.endDate >= item.date);
+    const missingLabel = new Date(`${item.date}T12:00:00Z`).toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short'});
+    return (
     <article className="card locum-result" key={item.date}>
-      <h3>{new Date(`${item.date}T12:00:00Z`).toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long'})}: {item.verdict.replace(/: (.+)$/, (_match, reason: string) => `: ${wordReason(reason)}`)}</h3>
+      <h3>{missingLabel}{item.bankHoliday ? ' (bank holiday)' : ''}: {missingBankHoliday ? `No rota information for you on ${missingLabel} (bank holiday); treated as a bank holiday off. ` : ''}{item.verdict}</h3>
       {item.warnings.length ? item.warnings.map(warning => <p className="notice warn" key={warning}>{warning}</p>) : <p className="small">No added rule warnings.</p>}
       <DayStrip result={item} />
       <p className="small muted">This shows the pattern of the rota, not how anyone actually feels.</p>
     </article>
   );
+  };
 
   return (
     <div className="locum-page">

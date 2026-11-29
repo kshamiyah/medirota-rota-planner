@@ -198,7 +198,7 @@ describe('Stage 4 swap behaviour (tester)', () => {
       stage2Request('requester', ['2026-11-10']),
     );
     expect(longResult.plans).toHaveLength(0);
-    expect(longResult.ruledOut.some(item => item.reason === 'cover: no long days to pay back 1 long days')).toBe(true);
+    expect(longResult.ruledOut.some(item => /no long days to pay back 1 long day/.test(item.reason) && !item.reason.startsWith('cover:'))).toBe(true);
   });
 
   it('never moves training shifts in night packages', () => {
