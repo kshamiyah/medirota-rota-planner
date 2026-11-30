@@ -52,18 +52,19 @@ function MonthCalendar({
       {['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(day => <div className="locum-month-weekday" role="columnheader" key={day}>{day}</div>)}
       {days.map((day, index) => day ? <button
         type="button" role="gridcell" key={day.date}
-        aria-label={`${dateLabel(day.date)}: ${day.label}${day.worsening ? ', more tired because of the locum' : ''}`}
+        aria-label={`${dateLabel(day.date)}: ${day.label}${day.worsening ? ', more tired because of the locum' : ''}. Check a locum on this day`}
         aria-pressed={day.date === pickedDate}
         onClick={() => onFocusDate(day.date)}
         className={`locum-month-day ${day.noInfo ? 'locum-month-no-info' : `locum-month-${bandClass(day.after?.band)}`} ${day.selected ? 'locum-month-locum' : ''} ${day.date === focusedDate ? 'locum-month-focused' : ''}`}
       ><span className="locum-month-number">{day.dayNumber}{day.worsening && <span className="locum-month-up" aria-label="More tired because of the locum">↑</span>}</span><span className="locum-month-label">{day.label}</span></button>
         : <span className="locum-month-empty" aria-hidden="true" key={`empty-${index}`} />)}
     </div>
-    {focusedDate && <div className="locum-day-detail"><b>{dateLabel(focusedDate)} · {focused?.label ?? 'No info'}</b><span>{detail}</span></div>}
+    {focused ? <div className="locum-day-detail"><b>{dateLabel(focused.date)} · {focused.label}</b><span>{detail}</span></div>
+      : <div className="locum-day-detail"><span>Tap a day to check a locum on it.</span></div>}
     <div className="locum-legend" aria-label="Calendar legend">
       <span><i className="locum-swatch locum-swatch-ok" />Fine</span><span><i className="locum-swatch locum-swatch-warn" />Tired</span><span><i className="locum-swatch locum-swatch-bad" />Very tired</span><span><b className="locum-month-up">↑</b>More tired because of the locum</span><span><i className="locum-swatch locum-swatch-pick" />Locum</span>
     </div>
-    <p className="small muted">This shows the pattern of the rota, not how anyone actually feels.</p>
+    <p className="small muted">Tap a day to check a locum on it. This shows the pattern of the rota, not how anyone actually feels.</p>
   </section>;
 }
 
@@ -134,7 +135,7 @@ export function LocumCheckPage() {
     </section>
     {result && calendar && <article className="card locum-result">
       <Verdict result={result} missingBankHoliday={missingBankHoliday} missingLabel={missingLabel} />
-      <MonthCalendar month={month} onMonthChange={setMonth} days={calendar.days} focusedDate={focusedDate} onFocusDate={setFocusedDate} notFree={notFree} />
+      <MonthCalendar month={month} onMonthChange={setMonth} days={calendar.days} focusedDate={focusedDate} onFocusDate={chooseDate} notFree={notFree} />
     </article>}
     {mode === 'range' && <RankedLocumList results={results} onChoose={chooseDate} />}
   </div>;
