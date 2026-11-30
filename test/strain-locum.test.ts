@@ -63,14 +63,17 @@ describe('locum checker', () => {
     expect(result.days[7].after.band).not.toBe('Fine');
   });
 
-  it('treats overlapping day jobs as not free without a simultaneous-shifts warning', () => {
+  it('checks an overlapping normal day job as annual leave first', () => {
     const profile = stage2Profile(['a'], ['Ward']);
     const snapshot = blankSnapshot(['a'], 8);
     const date = '2026-11-10';
     work(snapshot, 'a', date, 'dayJob', 'Clinic day job');
     const result = checkLocumDate(profile, snapshot, stage2Settings(), 'a', date, profile.shiftTypes[1]!);
-    expect(result.free).toBe(false);
-    expect(result.verdict).toBe("Not free: you're working Clinic day job on Tue 10 Nov");
+    expect(result.free).toBe(true);
+    expect(result.leaveFirst).toEqual({ date, activity: 'Clinic day job' });
+    expect(result.workingActivity).toBeUndefined();
+    expect(result.verdict).not.toMatch(/^Not free/);
+    expect(result.days.find(day => day.date === date)?.before.workload).toBeLessThan(strainDays(profile, snapshot, 'a', date, date)[0]!.workload);
     expect(result.warnings.some(warning => warning.startsWith('Two shifts at once'))).toBe(false);
   });
 
@@ -80,8 +83,45 @@ describe('locum checker', () => {
     work(snapshot, 'a', '2026-11-09', 'night', 'Night');
     const result = checkLocumDate(profile, snapshot, stage2Settings(), 'a', '2026-11-10', profile.shiftTypes[1]!);
     expect(result.free).toBe(false);
-    expect(result.verdict).toBe("Not free: you're working Night on Mon 9 Nov");
+    expect(result.verdict).toBe("Not free: you're working Night on Mon 9 Nov (use Find swaps to clear it first)");
     expect(result.warnings.some(warning => warning.startsWith('Two shifts at once'))).toBe(false);
+  });
+
+  it('keeps long days, extra shifts, weekend activities, unavailable day jobs and residual overlaps blocked', () => {
+    const profile = stage2Profile(['a'], ['Ward']);
+    const date = '2026-11-10';
+    const shift = profile.shiftTypes[1]!;
+    for (const status of ['longDay', 'partShift'] as const) {
+      const snapshot = blankSnapshot(['a'], 8);
+      work(snapshot, 'a', date, status, status === 'longDay' ? 'Long cover' : 'Morning cover');
+      const result = checkLocumDate(profile, snapshot, stage2Settings(), 'a', date, shift);
+      expect(result.free).toBe(false);
+      expect(result.verdict).toMatch(/ \(use Find swaps to clear it first\)$/);
+    }
+    const extra = blankSnapshot(['a'], 8);
+    work(extra, 'a', date, 'dayJob', 'Clinic day job');
+    extra.days.a![date]!.extra = true;
+    expect(checkLocumDate(profile, extra, stage2Settings(), 'a', date, shift).verdict).toMatch(/ \(use Find swaps to clear it first\)$/);
+
+    const weekendDate = '2026-11-07';
+    const weekend = blankSnapshot(['a'], 8);
+    work(weekend, 'a', weekendDate, 'dayJob', 'Weekend clinic');
+    const weekendCheck = checkLocumDate(profile, weekend, stage2Settings({ weekendDayActivities: ['Weekend clinic'] }), 'a', weekendDate, shift);
+    expect(weekendCheck.free).toBe(false);
+    expect(weekendCheck.verdict).toMatch(/ \(use Find swaps to clear it first\)$/);
+
+    const unavailable = blankSnapshot(['a'], 8);
+    work(unavailable, 'a', date, 'dayJob', 'Clinic day job');
+    unavailable.unavailability = [{ staffId: 'a', date, kind: 'leave' }];
+    expect(checkLocumDate(profile, unavailable, stage2Settings(), 'a', date, shift).free).toBe(false);
+
+    const residual = blankSnapshot(['a'], 8);
+    work(residual, 'a', '2026-11-09', 'night', 'Night');
+    work(residual, 'a', date, 'dayJob', 'Clinic day job');
+    const residualCheck = checkLocumDate(profile, residual, stage2Settings(), 'a', date, shift);
+    expect(residualCheck.free).toBe(false);
+    expect(residualCheck.leaveFirst).toBeUndefined();
+    expect(residualCheck.verdict).toMatch(/ \(use Find swaps to clear it first\)$/);
   });
 
   it('marks bank holidays in shared locum results and keeps worked dates out of ranges', () => {
@@ -107,6 +147,22 @@ describe('locum checker', () => {
     const css = readFileSync(new URL('../src/app/styles.css', import.meta.url), 'utf8');
     expect(css).toContain('grid-template-columns:repeat(7,minmax(0,1fr))');
     expect(css).toContain('locum-month-label { font-size:10px; }');
+  });
+
+  it('uses the leave snapshot as the month calendar baseline for a normal day job', () => {
+    const profile = stage2Profile(['a'], ['Ward']);
+    const snapshot = blankSnapshot(['a'], 8);
+    const date = '2026-11-10';
+    const settings = stage2Settings();
+    work(snapshot, 'a', date, 'dayJob', 'Clinic day job');
+    const calendar = locumMonth(profile, snapshot, 'a', date, profile.shiftTypes[1]!, settings.bankHolidays, date, settings);
+    const selected = calendar.days.find(day => day?.date === date)!;
+    const leaveSnapshot = { ...snapshot, days: { ...snapshot.days, a: { ...snapshot.days.a, [date]: { status: 'leave' as const, activity: 'Annual leave' } } } };
+    const leaveBaseline = strainDays(profile, leaveSnapshot, 'a', calendar.monthStart, calendar.monthEnd, [], settings.bankHolidays).find(day => day.date === date);
+    const leaveAfter = strainDays(profile, leaveSnapshot, 'a', calendar.monthStart, calendar.monthEnd, [{ date, shift: profile.shiftTypes[1]! }], settings.bankHolidays).find(day => day.date === date);
+    expect(selected.label).toBe('Leave + Locum');
+    expect(selected.before).toEqual(leaveBaseline);
+    expect(selected.after).toEqual(leaveAfter);
   });
 
   it('lists only explicit free days and ranks clean dates before warned dates', () => {

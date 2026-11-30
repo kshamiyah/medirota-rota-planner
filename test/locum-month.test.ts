@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { bestLocumDates, type LocumCheck } from '../src/engine/locum';
 import { addDays } from '../src/engine/calendar';
+import type { ISODate } from '../src/engine/types';
 import { locumBandRank, locumMonth } from '../src/app/locumMonth';
 import { RankedLocumList } from '../src/app/pages/LocumCheck';
 import { blankSnapshot, off, setDay, stage2Profile, stage2Settings, work } from './swaps-stage2-helpers';
@@ -40,6 +41,33 @@ describe('locum month calendar', () => {
     }
     expect(month.days.find(day => day?.date === '2026-12-12')?.worsening).toBe(true);
     expect(month.days.find(day => day?.date === '2026-12-10')?.worsening).toBe(false);
+  });
+
+  it('keeps the original rota and bands in not-free mode', () => {
+    const profile = stage2Profile(['rowan'], ['Ward']);
+    const snapshot = blankSnapshot(['rowan'], 8);
+    work(snapshot, 'rowan', '2026-12-12', 'longDay', 'Long day');
+    const month = locumMonth(profile, snapshot, 'rowan', '2026-12-12', profile.shiftTypes[0]!, [], '2026-12-01', undefined, { notFree: true });
+    const selected = month.days.find(day => day?.date === '2026-12-12')!;
+    expect(selected.label).toBe('Long + Locum');
+    expect(selected.after).toEqual(selected.before);
+    expect(month.days.filter(Boolean).every(day => !day!.worsening)).toBe(true);
+  });
+
+  it('labels the locum day with its rota activity', () => {
+    const profile = stage2Profile(['rowan'], ['Ward']);
+    const snapshot = blankSnapshot(['rowan'], 8);
+    work(snapshot, 'rowan', '2026-12-01', 'night', 'Night cover');
+    work(snapshot, 'rowan', '2026-12-02', 'longDay', 'Long day');
+    work(snapshot, 'rowan', '2026-12-03', 'dayJob', 'Day job');
+    setDay(snapshot, 'rowan', '2026-12-04', 'leave', 'Annual leave');
+    off(snapshot, 'rowan', '2026-12-05');
+    const labelFor = (date: string) => locumMonth(profile, snapshot, 'rowan', date as ISODate, profile.shiftTypes[0]!).days.find(day => day?.selected)?.label;
+    expect(labelFor('2026-12-01')).toBe('Night + Locum');
+    expect(labelFor('2026-12-02')).toBe('Long + Locum');
+    expect(labelFor('2026-12-03')).toBe('Day + Locum');
+    expect(labelFor('2026-12-04')).toBe('Leave + Locum');
+    expect(labelFor('2026-12-05')).toBe('Locum');
   });
 
   it('marks blank and out-of-import days as No info', () => {

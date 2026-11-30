@@ -312,7 +312,7 @@ describe('C8 to C10: locum checker engine', () => {
     const snapshot = rota();
     set(snapshot, 'rowan', ['2026-12-09'], { status: 'dayJob', activity: 'Elective C-Sections', sessions: ['am', 'pm'] });
     const check = checkLocumDate(profile(), snapshot, SETTINGS, 'rowan', '2026-12-08', shift);
-    expect(check.verdict).toBe("Not free: you're working Elective C-Sections on Wed 9 Dec");
+    expect(check.verdict).toBe("Not free: you're working Elective C-Sections on Wed 9 Dec (use Find swaps to clear it first)");
   });
 
   it('a free blank bank holiday is a range result and is checked when asked about alone', () => {

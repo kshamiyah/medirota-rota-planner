@@ -257,14 +257,15 @@ describe('Strain score day by day', () => {
 });
 
 describe('Locum checker', () => {
-  it('a day job that overlaps the locum is not free, has no two-shifts warning and is left out of ranges', () => {
+  it('a normal day job is checked as leave first and remains left out of ranges', () => {
     const snapshot = rota();
     const date = '2026-11-18';
     set(snapshot, 'rowan', [date], { status: 'dayJob', activity: 'Elm clinic', sessions: ['am', 'pm'] });
     const p = profile();
     const result = checkLocumDate(p, snapshot, SETTINGS, 'rowan', date, p.shiftTypes[1]!);
-    expect(result.free).toBe(false);
-    expect(result.verdict).toBe("Not free: you're working Elm clinic on Wed 18 Nov");
+    expect(result.free).toBe(true);
+    expect(result.leaveFirst).toEqual({ date, activity: 'Elm clinic' });
+    expect(result.verdict).not.toMatch(/^Not free/);
     expect(result.warnings.some(warning => warning.startsWith('Two shifts at once'))).toBe(false);
     expect(bestLocumDates(p, snapshot, SETTINGS, 'rowan', date, date, p.shiftTypes[1]!)).toEqual([]);
   });
@@ -273,7 +274,7 @@ describe('Locum checker', () => {
     const snapshot = rota();
     set(snapshot, 'rowan', ['2026-11-17'], NIGHT);
     const p = profile();
-    expect(checkLocumDate(p, snapshot, SETTINGS, 'rowan', '2026-11-18', p.shiftTypes[2]!).verdict).toMatch(/^Not free: you're working Night on Tue 17 Nov$/);
+    expect(checkLocumDate(p, snapshot, SETTINGS, 'rowan', '2026-11-18', p.shiftTypes[2]!).verdict).toMatch(/^Not free: you're working Night on Tue 17 Nov \(use Find swaps to clear it first\)$/);
   });
 
   it('a free bank holiday is flagged and a zero day is free', () => {

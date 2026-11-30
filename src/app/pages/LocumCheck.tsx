@@ -19,21 +19,23 @@ function Verdict({ result, missingBankHoliday, missingLabel }: { result: LocumCh
   const tone = result.verdict.startsWith('Not free') || result.verdict.includes('Very tired') ? 'bad' : result.verdict.startsWith('Fine') ? 'ok' : 'warn';
   return <div className={`locum-verdict locum-verdict-${tone}`}>
     <h2><span className={`locum-dot locum-dot-${tone}`} aria-hidden="true" />{missingBankHoliday ? `No rota information for you on ${missingLabel} (bank holiday); treated as a bank holiday off. ` : ''}{result.verdict}{result.bankHoliday ? ' (bank holiday)' : ''}</h2>
+    {result.leaveFirst && <p className="quiet-warning">Book {dateLabel(result.leaveFirst.date)} as leave first ({result.leaveFirst.activity}). Checked as if you had.</p>}
     <div className="locum-warnings">{result.warnings.length ? result.warnings.map(warning => <p key={warning}>{warning}</p>) : <p>No added rule warnings.</p>}</div>
   </div>;
 }
 
 function MonthCalendar({
-  month, onMonthChange, days, focusedDate, onFocusDate, shiftName,
+  month, onMonthChange, days, focusedDate, onFocusDate, notFree,
 }: {
   month: ISODate; onMonthChange: (month: ISODate) => void; days: (LocumMonthDay | null)[];
-  focusedDate: ISODate; onFocusDate: (date: ISODate) => void; shiftName: string;
+  focusedDate: ISODate; onFocusDate: (date: ISODate) => void; notFree: boolean;
 }) {
   const focused = days.find(day => day?.date === focusedDate);
   const pickedDate = focused?.date;
   const before = focused?.before, after = focused?.after;
-  const shiftLabel = focused?.label === 'Locum' ? `Locum ${shiftName.toLocaleLowerCase('en-GB')}` : focused?.label ?? 'No info';
-  const detail = before && after
+  const detail = notFree && before
+    ? `${before.band}, without the locum (not free)`
+    : before && after
     ? before.band === after.band ? `${after.band}, unchanged.` : `${before.band} → ${after.band}.${after.reason ? ` ${after.reason}.` : ''}`
     : 'No tiredness information for this day.';
   const monthStart = `${month.slice(0, 7)}-01` as ISODate;
@@ -57,7 +59,7 @@ function MonthCalendar({
       ><span className="locum-month-number">{day.dayNumber}{day.worsening && <span className="locum-month-up" aria-label="More tired because of the locum">↑</span>}</span><span className="locum-month-label">{day.label}</span></button>
         : <span className="locum-month-empty" aria-hidden="true" key={`empty-${index}`} />)}
     </div>
-    {focusedDate && <div className="locum-day-detail"><b>{dateLabel(focusedDate)} · {shiftLabel}</b><span>{detail}</span></div>}
+    {focusedDate && <div className="locum-day-detail"><b>{dateLabel(focusedDate)} · {focused?.label ?? 'No info'}</b><span>{detail}</span></div>}
     <div className="locum-legend" aria-label="Calendar legend">
       <span><i className="locum-swatch locum-swatch-ok" />Fine</span><span><i className="locum-swatch locum-swatch-warn" />Tired</span><span><i className="locum-swatch locum-swatch-bad" />Very tired</span><span><b className="locum-month-up">↑</b>More tired because of the locum</span><span><i className="locum-swatch locum-swatch-pick" />Locum</span>
     </div>
@@ -108,7 +110,8 @@ export function LocumCheckPage() {
   const shift = useMemo(() => selected ? {...selected,start,end} : undefined,[selected,start,end]);
   const result = useMemo(() => snapshot && shift && staffId && mode === 'one' ? checkLocumDate(workspace.profile,snapshot,workspace.swapFinder!.settings,staffId,date,shift) : undefined,[snapshot,shift,staffId,mode,date,workspace.profile,workspace.swapFinder]);
   const results = useMemo(() => snapshot && shift && staffId && mode === 'range' ? bestLocumDates(workspace.profile,snapshot,workspace.swapFinder!.settings,staffId,from,to,shift) : [],[snapshot,shift,staffId,mode,from,to,workspace.profile,workspace.swapFinder]);
-  const calendar = useMemo(() => snapshot && shift ? locumMonth(workspace.profile,snapshot,staffId,date,shift,workspace.swapFinder?.settings.bankHolidays ?? [],month) : undefined,[snapshot,shift,staffId,date,workspace.profile,workspace.swapFinder,month]);
+  const notFree = !!result && (!!result.workingActivity || result.verdict.startsWith('Not free'));
+  const calendar = useMemo(() => snapshot && shift ? locumMonth(workspace.profile,snapshot,staffId,date,shift,workspace.swapFinder?.settings.bankHolidays ?? [],month,workspace.swapFinder?.settings,{ notFree }) : undefined,[snapshot,shift,staffId,date,workspace.profile,workspace.swapFinder,month,notFree]);
   useEffect(() => { setFocusedDate(date); setMonth(`${date.slice(0,7)}-01`); }, [date]);
 
   if (!snapshot || !workspace.swapFinder) return <section><h1>Locum checker</h1><p>Import rota weeks to check an extra shift.</p></section>;
@@ -131,7 +134,7 @@ export function LocumCheckPage() {
     </section>
     {result && calendar && <article className="card locum-result">
       <Verdict result={result} missingBankHoliday={missingBankHoliday} missingLabel={missingLabel} />
-      <MonthCalendar month={month} onMonthChange={setMonth} days={calendar.days} focusedDate={focusedDate} onFocusDate={setFocusedDate} shiftName={shift?.name ?? 'shift'} />
+      <MonthCalendar month={month} onMonthChange={setMonth} days={calendar.days} focusedDate={focusedDate} onFocusDate={setFocusedDate} notFree={notFree} />
     </article>}
     {mode === 'range' && <RankedLocumList results={results} onChoose={chooseDate} />}
   </div>;
