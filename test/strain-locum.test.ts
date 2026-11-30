@@ -1,12 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
 import { addDays } from '../src/engine/calendar';
 import { bestLocumDates, checkLocumDate } from '../src/engine/locum';
 import { STRAIN_SETTINGS, strainDays, swapStrainLines } from '../src/engine/strain';
 import { optionRows } from '../src/app/swapResultsView';
-import { DayStrip } from '../src/app/pages/LocumCheck';
+import { locumMonth } from '../src/app/locumMonth';
 import type { SwapPlan } from '../src/engine/swaps';
 import { blankSnapshot, off, stage2Profile, stage2Settings, work } from './swaps-stage2-helpers';
 
@@ -97,16 +95,18 @@ describe('locum checker', () => {
     expect(bestLocumDates(profile, snapshot, settings, 'a', holiday, holiday, profile.shiftTypes[0]!)).toEqual([]);
   });
 
-  it('fits the 15-day strip on a 390 px phone and marks the checked date in view', () => {
+  it('builds a Monday-first month grid and marks the checked date', () => {
     const profile = stage2Profile(['a'], ['Ward']);
     const snapshot = blankSnapshot(['a'], 8);
-    const result = checkLocumDate(profile, snapshot, stage2Settings(), 'a', '2026-11-10', profile.shiftTypes[0]);
-    const html = renderToStaticMarkup(createElement(DayStrip, { result }));
-    expect(html).toContain('aria-current="date"');
-    expect(html).toContain('class="strain-day strain-fine strain-day-selected"');
+    const calendar = locumMonth(profile, snapshot, 'a', '2026-12-10', profile.shiftTypes[0]);
+    expect(calendar.days).toHaveLength(35);
+    expect(calendar.days[0]).toBeNull();
+    expect(calendar.days[1]?.date).toBe('2026-12-01');
+    expect(calendar.days[7]?.date).toBe('2026-12-07');
+    expect(calendar.days.find(day => day?.selected)?.label).toBe('Locum');
     const css = readFileSync(new URL('../src/app/styles.css', import.meta.url), 'utf8');
-    expect(css).toContain('grid-template-columns:repeat(8,minmax(0,1fr))');
-    expect(css).toContain('width:100%');
+    expect(css).toContain('grid-template-columns:repeat(7,minmax(0,1fr))');
+    expect(css).toContain('locum-month-label { font-size:10px; }');
   });
 
   it('lists only explicit free days and ranks clean dates before warned dates', () => {

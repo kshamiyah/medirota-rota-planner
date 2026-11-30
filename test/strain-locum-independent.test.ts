@@ -507,29 +507,27 @@ describe('Locum checker page', () => {
     return text;
   }
 
-  it('shows the verdict, shapes, word reasons and the decision-aid line without scores', async () => {
+  it('shows the verdict, month calendar and decision-aid line without scores', async () => {
     const text = await renderPage('2026-11-13', snapshot => { run(snapshot, 'rowan', '2026-11-09', 4, 'nt'); run(snapshot, 'rowan', '2026-11-13', 4, 'zero'); });
     expect(text).toContain('Locum checker');
     expect(text).toContain('Is this date OK?');
     expect(text).toContain('When’s best?');
     expect(text).toContain('This shows the pattern of the rota, not how anyone actually feels.');
-    expect(text).toMatch(/[●▲■] (Fine|Tired|Very tired) to [●▲■] (Fine|Tired|Very tired)/);
-    // Same strain.ts reasons as Find swaps and chat (lead, 28 November 2026).
-    expect(text).toContain('2nd night in a row');
-    expect(text).not.toContain('Second night in a row');
+    expect(text).toContain('November 2026');
+    expect(text).toContain('More tired because of the locum');
     expect(text).not.toMatch(/\d+\.\d|workload|debt/i);
   });
 
-  it('words the verdict’s reason the same way as the strip', async () => {
+  it('keeps the strain reason in the verdict', async () => {
     // Default shift is the night and the default date is today: a 3rd night after two.
     const text = await renderPage('2026-11-11', snapshot => { run(snapshot, 'rowan', '2026-11-09', 2, 'nt'); run(snapshot, 'rowan', '2026-11-11', 4, 'zero'); });
-    expect(text).toContain('DateWed 11 Nov: Very tired on Wed 11 Nov: 3rd night in a row');
+    expect(text).toContain('Very tired on Wed 11 Nov: 3rd night in a row');
     expect(text).not.toContain('Third night in a row');
   });
 
   it('labels a bank holiday beside the date on the page', async () => {
     const text = await renderPage('2026-11-11', snapshot => { run(snapshot, 'rowan', '2026-11-09', 2, 'zero'); run(snapshot, 'rowan', '2026-11-12', 3, 'zero'); }, ['2026-11-11']);
-    expect(text).toContain('DateWed 11 Nov (bank holiday):');
+    expect(text).toContain('Fine: lands after a rest, days off after it (bank holiday)');
   });
 
   it('explains when an in-post blank bank holiday is treated as a free day', async () => {
