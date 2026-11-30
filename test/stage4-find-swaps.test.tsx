@@ -175,6 +175,16 @@ describe('Stage 4 staffing', () => {
   });
 });
 
+describe('Find swaps rostered cannot-work dates', () => {
+  it('widens only the leave check and search inputs, keeping calendar selections separate', () => {
+    const source = readFileSync('src/app/pages/FindSwaps.tsx', 'utf8');
+    expect(source).toContain('withRosteredCantWorkDays(data.snapshot, staffId, leaveDates, cantWorkDates)');
+    expect(source).toContain('staffId, widenedLeaveDates, includeNormalDays, today');
+    expect(source).toContain('leaveDates: withRosteredCantWorkDays(data.snapshot, selectedInputs.staffId, selectedInputs.leaveDates, selectedInputs.cantWorkDates)');
+    expect(source).toContain('leaveDates={leaveDates} cantWorkDates={cantWorkDates}');
+  });
+});
+
 // Independent tiny plans make the complete clipboard contract easy to review.
 function messagePlan(size: 2 | 3 | 4, sameDay = false): SwapPlan {
   const ids = ['rowan', 'ellis', 'hart', 'moss'].slice(0, size);

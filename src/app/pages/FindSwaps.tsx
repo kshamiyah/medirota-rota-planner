@@ -15,7 +15,7 @@ import type { Page } from './types';
 import { analyseLeaveCheck, leaveCheckDayLine } from '../leaveCheck';
 import { defaultSessionsSettings } from '../sessions';
 import { dayJobSwapText, findDayJobSwapOptions, type DayJobSwapResult } from '../dayJobSwaps';
-import { buildSwapRequest } from '../swapRequest';
+import { buildSwapRequest, withRosteredCantWorkDays } from '../swapRequest';
 import { advanceSwapWizard, initialSwapRequesterId, isColleagueSwapRequester, leaveNeedsNoSwap, leaveStep5SkipStartsSearch, showSwapSearchFormCard, swapWizardTitles } from '../swapWizard';
 
 import { additionalMoveLines, copySwapMessage, differentShiftLengths, distinctOptionHeadlines, moveLabel, moreOptionSizes, optionBadge, optionChainSentences, optionContacts, optionKind, optionRows, optionHeadline, optionStaffing, ownLeaveText, payBackSentences, PAY_EXPLANATION, requesterCalendar, requesterMoves, resultDateLabel, resultLimitsLine, resultWithAppendedPlans, SAME_DAY_EXPLANATION, selectedOption, shortDate, staffingLine, twoStepLines, type OptionRow } from '../swapResultsView';
@@ -394,11 +394,13 @@ export function FindSwaps({ go }: { go: (page: Page) => void }) {
     }));
   };
   const outside = useMemo(() => data ? datesOutsideImports(data.snapshot, leaveDates) : [], [data, leaveDates]);
-  const leaveCheck = useMemo(() => data ? analyseLeaveCheck(ws.profile, data.snapshot, data.settings, staff, ws.sessions ?? defaultSessionsSettings(ws.profile), staffId, leaveDates, includeNormalDays, today) : undefined, [data, staffId, leaveDates, includeNormalDays, today, ws.profile, ws.sessions, staff]);
+  const widenedLeaveDates = useMemo(() => data ? withRosteredCantWorkDays(data.snapshot, staffId, leaveDates, cantWorkDates) : leaveDates, [data, staffId, leaveDates, cantWorkDates]);
+  const leaveCheck = useMemo(() => data ? analyseLeaveCheck(ws.profile, data.snapshot, data.settings, staff, ws.sessions ?? defaultSessionsSettings(ws.profile), staffId, widenedLeaveDates, includeNormalDays, today) : undefined, [data, staffId, widenedLeaveDates, includeNormalDays, today, ws.profile, ws.sessions, staff]);
   const dayJobResult = useMemo(() => data ? findDayJobSwapOptions({ profile: ws.profile, snapshot: data.snapshot, sessions: ws.sessions ?? defaultSessionsSettings(ws.profile), settings: data.settings, consultantLists: ws.consultantLists, requesterId: staffId, date: dayJobDate, viewerId: ws.me }) : undefined, [data, ws.profile, ws.sessions, ws.consultantLists, staffId, dayJobDate, ws.me]);
   const runSearch = (searchInputs: SwapFormInputs = currentInputs, planLimits: Partial<Record<2 | 3 | 4, number>> = {}, appendFrom?: typeof result, appendSize?: 2 | 3 | 4, keepLooking = false) => {
     if (!data || !searchInputs.staffId || !searchInputs.leaveDates.length) return;
-    const requestInputs: SwapFormInputs = { ...annualLeaveInputs(structuredClone(searchInputs)), leaveType: searchInputs.leaveType };
+    const selectedInputs = structuredClone(searchInputs);
+    const requestInputs: SwapFormInputs = { ...annualLeaveInputs(searchType === 'leave' && data ? { ...selectedInputs, leaveDates: withRosteredCantWorkDays(data.snapshot, selectedInputs.staffId, selectedInputs.leaveDates, selectedInputs.cantWorkDates) } : selectedInputs), leaveType: searchInputs.leaveType };
     const searchNumber = appendFrom?.searchNumber ?? nextSearchNumber.current++;
     const requestSettingsFingerprint = swapSettingsFingerprint(data.settings);
     worker.current?.terminate();
@@ -418,7 +420,7 @@ export function FindSwaps({ go }: { go: (page: Page) => void }) {
         setResult({ value, inputs: requestInputs, settingsFingerprint: requestSettingsFingerprint, planLimits, searchNumber }); setRunning(false); setWizardStep(searchType === 'dayJob' ? 3 : 6); nextWorker.terminate(); if (timer.current) window.clearInterval(timer.current);
         if (!appendFrom) update(draft => {
           if (!draft.swapFinder) return;
-          const saved = requestInputs as SwapRecentSearch;
+          const saved = { ...annualLeaveInputs(structuredClone(searchInputs)), leaveType: searchInputs.leaveType } as SwapRecentSearch;
           const key = JSON.stringify(saved);
           draft.swapFinder.recentSearches = [saved, ...(draft.swapFinder.recentSearches ?? []).filter(item => JSON.stringify(item) !== key)].slice(0, 10);
         });
