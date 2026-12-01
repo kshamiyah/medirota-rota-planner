@@ -374,6 +374,8 @@ export function FindSwaps({ go }: { go: (page: Page) => void }) {
   const currentSettingsFingerprint = data ? swapSettingsFingerprint(data.settings) : '';
   const resultIsCurrent = result && swapResultIsCurrent(result.inputs, result.settingsFingerprint, currentInputs, currentSettingsFingerprint);
   const visibleResult = resultIsCurrent ? result : undefined;
+  // What the search actually covered: rostered can't-work days are searched as leave too.
+  const visibleRequestInputs = visibleResult && data ? { ...visibleResult.inputs, leaveDates: withRosteredCantWorkDays(data.snapshot, visibleResult.inputs.staffId, visibleResult.inputs.leaveDates, visibleResult.inputs.cantWorkDates) } : undefined;
   useEffect(() => { if (result && !resultIsCurrent) setResult(undefined); }, [staffId, leaveDates, cantWorkDates, excluded, includeNormalDays, askMode, askStaffIds, returnPattern, returnDayType, returnWindow, noAlertsOnly, maxChain, currentSettingsFingerprint, result, resultIsCurrent]);
   const today = localISODate();
   const addPlanToCheck = (plan: SwapPlan, number: number, inputs: SwapFormInputs, twoStep = false, searchNumber = 1) => {
@@ -401,6 +403,8 @@ export function FindSwaps({ go }: { go: (page: Page) => void }) {
     if (!data || !searchInputs.staffId || !searchInputs.leaveDates.length) return;
     const selectedInputs = structuredClone(searchInputs);
     const requestInputs: SwapFormInputs = { ...annualLeaveInputs(searchType === 'leave' && data ? { ...selectedInputs, leaveDates: withRosteredCantWorkDays(data.snapshot, selectedInputs.staffId, selectedInputs.leaveDates, selectedInputs.cantWorkDates) } : selectedInputs), leaveType: searchInputs.leaveType };
+    // The result keeps the dates as picked so it still matches the form; only the request widens them.
+    const resultInputs: SwapFormInputs = { ...annualLeaveInputs(selectedInputs), leaveType: searchInputs.leaveType };
     const searchNumber = appendFrom?.searchNumber ?? nextSearchNumber.current++;
     const requestSettingsFingerprint = swapSettingsFingerprint(data.settings);
     worker.current?.terminate();
@@ -413,11 +417,11 @@ export function FindSwaps({ go }: { go: (page: Page) => void }) {
     nextWorker.onmessage = (event: MessageEvent<SwapWorkerMessage>) => {
       if (event.data.type === 'progress') {
         setProgress(event.data.message);
-        if (event.data.partialResult) setResult({ value: resultWithAppendedPlans(event.data.partialResult, appendFrom?.value, appendSize), inputs: requestInputs, settingsFingerprint: requestSettingsFingerprint, planLimits, searchNumber });
+        if (event.data.partialResult) setResult({ value: resultWithAppendedPlans(event.data.partialResult, appendFrom?.value, appendSize), inputs: resultInputs, settingsFingerprint: requestSettingsFingerprint, planLimits, searchNumber });
       }
       if (event.data.type === 'done') {
         const value = resultWithAppendedPlans(event.data.result, appendFrom?.value, appendSize);
-        setResult({ value, inputs: requestInputs, settingsFingerprint: requestSettingsFingerprint, planLimits, searchNumber }); setRunning(false); setWizardStep(searchType === 'dayJob' ? 3 : 6); nextWorker.terminate(); if (timer.current) window.clearInterval(timer.current);
+        setResult({ value, inputs: resultInputs, settingsFingerprint: requestSettingsFingerprint, planLimits, searchNumber }); setRunning(false); setWizardStep(searchType === 'dayJob' ? 3 : 6); nextWorker.terminate(); if (timer.current) window.clearInterval(timer.current);
         if (!appendFrom) update(draft => {
           if (!draft.swapFinder) return;
           const saved = { ...annualLeaveInputs(structuredClone(searchInputs)), leaveType: searchInputs.leaveType } as SwapRecentSearch;
@@ -525,7 +529,7 @@ export function FindSwaps({ go }: { go: (page: Page) => void }) {
       {searchType === 'leave' && wizardStep === 6 && !visibleResult && <div className="swap-results-headline"><button type="button" className="link-button" onClick={() => moveStep(2)}>Change my answers</button></div>}
       {searchType === 'leave' && wizardStep === 6 && !visibleResult && !running && !error && <div className="notice" role="status"><p>No results to show. The search was stopped before it found anything, or your answers changed after it ran.</p><button type="button" className="primary" disabled={!staffId || !leaveDates.length || outside.length > 0} onClick={() => runSearch()}>Search again</button></div>}
       {wizardStep === 6 && visibleResult?.value.stoppedEarly === 'time' && <div className="notice" role="status">Showing the best options found in 60 seconds. <button type="button" disabled={running} onClick={() => runSearch(visibleResult.inputs, {}, undefined, undefined, true)}>Keep looking</button></div>}
-      {searchType === 'dayJob' && wizardStep === 3 && dayJobResult ? <DayJobResults result={dayJobResult} date={dayJobDate} requesterName={doctorName(staff, staffId)} /> : searchType === 'leave' && wizardStep === 6 && visibleResult && <Results key={JSON.stringify(visibleResult.inputs)} settings={{ ...data.settings, maxChain: visibleResult.inputs.maxChain ?? data.settings.maxChain }} profile={ws.profile} leaveDates={visibleResult.inputs.leaveDates} leaveType={visibleResult.inputs.leaveType} searchNumber={visibleResult.searchNumber} askMode={visibleResult.inputs.askMode} changeAnswers={() => moveStep(2)} result={visibleResult.value} staff={staff} requesterId={visibleResult.inputs.staffId} snapshot={data.snapshot} onAddToCheck={(plan, number, twoStep, searchNumber) => addPlanToCheck(plan, number, visibleResult.inputs, twoStep, searchNumber)} decline={id => decline(id, visibleResult.inputs)} findLongDay={date => findLongDay(date, visibleResult.inputs)} loadMore={loadMore} loading={running} go={go} hasChosenPeople={visibleResult.inputs.askMode !== 'everyone' && !!visibleResult.inputs.askStaffIds?.length} />}
+      {searchType === 'dayJob' && wizardStep === 3 && dayJobResult ? <DayJobResults result={dayJobResult} date={dayJobDate} requesterName={doctorName(staff, staffId)} /> : searchType === 'leave' && wizardStep === 6 && visibleResult && <Results key={JSON.stringify(visibleResult.inputs)} settings={{ ...data.settings, maxChain: visibleResult.inputs.maxChain ?? data.settings.maxChain }} profile={ws.profile} leaveDates={visibleRequestInputs!.leaveDates} leaveType={visibleResult.inputs.leaveType} searchNumber={visibleResult.searchNumber} askMode={visibleResult.inputs.askMode} changeAnswers={() => moveStep(2)} result={visibleResult.value} staff={staff} requesterId={visibleResult.inputs.staffId} snapshot={data.snapshot} onAddToCheck={(plan, number, twoStep, searchNumber) => addPlanToCheck(plan, number, visibleRequestInputs!, twoStep, searchNumber)} decline={id => decline(id, visibleResult.inputs)} findLongDay={date => findLongDay(date, visibleResult.inputs)} loadMore={loadMore} loading={running} go={go} hasChosenPeople={visibleResult.inputs.askMode !== 'everyone' && !!visibleResult.inputs.askStaffIds?.length} />}
       <footer className="setup-wizard-actions swap-wizard-footer">
         {wizardStep > 1 && wizardStep < stepTitles.length && <button type="button" onClick={() => moveStep(advanceSwapWizard(searchType, wizardStep, 'back'))}>Back</button>}
         {wizardStep === 3 || leaveStep5SkipStartsSearch(searchType, wizardStep) ? <button type="button" className="link-button" disabled={leaveStep5SkipStartsSearch(searchType, wizardStep) && (!staffId || !leaveDates.length || outside.length > 0)} onClick={() => {

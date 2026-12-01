@@ -183,6 +183,15 @@ describe('Find swaps rostered cannot-work dates', () => {
     expect(source).toContain('leaveDates: withRosteredCantWorkDays(data.snapshot, selectedInputs.staffId, selectedInputs.leaveDates, selectedInputs.cantWorkDates)');
     expect(source).toContain('leaveDates={leaveDates} cantWorkDates={cantWorkDates}');
   });
+
+  it('keeps the result matched to the picked dates, so a rostered cannot-work day does not hide the results', () => {
+    const source = readFileSync('src/app/pages/FindSwaps.tsx', 'utf8');
+    // A result stored with the widened dates never matched the form, so the Results step went blank.
+    expect(source).not.toContain('inputs: requestInputs,');
+    expect(source.match(/inputs: resultInputs,/g)).toHaveLength(2);
+    expect(source).toContain('const resultInputs: SwapFormInputs = { ...annualLeaveInputs(selectedInputs), leaveType: searchInputs.leaveType };');
+    expect(source).toContain('leaveDates={visibleRequestInputs!.leaveDates}');
+  });
 });
 
 // Independent tiny plans make the complete clipboard contract easy to review.
