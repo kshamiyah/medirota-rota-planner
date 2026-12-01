@@ -45,7 +45,7 @@ describe('Stage 4 requester absences', () => {
     expect(legacy).toStrictEqual(base);
     expect(Object.hasOwn(legacy, 'payBackOnOwnLeave')).toBe(false);
     expect(readFileSync('src/app/pages/FindSwaps.tsx', 'utf8')).not.toContain("I'd work on my leave days to pay someone back");
-    const calendar = renderToStaticMarkup(<SwapDateCalendar snapshot={ws.swapFinder!.snapshot} staffId="rowan" leaveDates={[]} cantWorkDates={[]} onLeaveDates={() => undefined} onCantWorkDates={() => undefined} />);
+    const calendar = renderToStaticMarkup(<SwapDateCalendar snapshot={ws.swapFinder!.snapshot} profile={ws.profile} settings={ws.swapFinder!.settings} staffId="rowan" leaveDates={[]} cantWorkDates={[]} onLeaveDates={() => undefined} onCantWorkDates={() => undefined} />);
     expect(calendar).not.toContain('Can pay back');
   });
 });

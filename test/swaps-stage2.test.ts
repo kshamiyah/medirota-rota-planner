@@ -437,8 +437,9 @@ describe('Stage 2 swap search (tester)', () => {
   });
 
   describe('5. Off rules', () => {
-    it('treats Zero Day as off and blank bank holidays as missing information', () => {
+    it('treats Zero Day and imported in-post blank bank holidays as off', () => {
       const p = stage2Profile(['req', 'in-post', 'out-post'], ['Long List']);
+      p.staff.find(person => person.id === 'out-post')!.startDate = addDays(STAGE2_MONDAY, 1);
       const s = blankSnapshot(['req', 'in-post', 'out-post']);
       const bh = STAGE2_MONDAY;
       work(s, 'req', bh, 'longDay', 'Long List');
@@ -449,7 +450,7 @@ describe('Stage 2 swap search (tester)', () => {
       off(s, 'req', '2026-11-17');
       const settings = stage2Settings({ bankHolidays: [bh] });
       const result = findSwaps(p, s, settings, stage2Request('req', [bh]));
-      expect(result.plans.some(plan => plan.chains.some(c => c.links[1].staffId === 'in-post'))).toBe(false);
+      expect(result.plans.some(plan => plan.chains.some(c => c.links[1].staffId === 'in-post'))).toBe(true);
       expect(result.plans.some(plan => plan.chains.some(c => c.links[1].staffId === 'out-post'))).toBe(false);
     });
 

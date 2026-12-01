@@ -3,6 +3,7 @@ import { addDays } from '../../engine/calendar';
 import { bestLocumDates, checkLocumDate, type LocumCheck } from '../../engine/locum';
 import type { ISODate } from '../../engine/types';
 import { locumMonth, type LocumMonthDay } from '../locumMonth';
+import { isBankHolidayOff } from '../../engine/bankHolidayOff';
 import { datesOutsideImports } from '../swapsView';
 import { useWorkspace } from '../store';
 
@@ -118,7 +119,7 @@ export function LocumCheckPage() {
   if (!snapshot || !workspace.swapFinder) return <section><h1>Locum checker</h1><p>Import rota weeks to check an extra shift.</p></section>;
   const person = workspace.profile.staff.find(staff => staff.id === staffId);
   const resultDay = result && snapshot.days[staffId]?.[result.date];
-  const missingBankHoliday = !!result && result.bankHoliday && (!resultDay || resultDay.status === 'blank') && !datesOutsideImports(snapshot, [result.date]).length &&
+  const missingBankHoliday = !!result && result.bankHoliday && (!resultDay || resultDay.status === 'blank') && !isBankHolidayOff(workspace.profile, snapshot, workspace.swapFinder.settings, staffId, result.date) && !datesOutsideImports(snapshot, [result.date]).length &&
     (!person?.startDate || person.startDate <= result.date) && (!person?.endDate || person.endDate >= result.date);
   const missingLabel = result ? dateLabel(result.date) : '';
   const chooseDate = (chosen: ISODate) => { setDate(chosen); setFocusedDate(chosen); setMonth(`${chosen.slice(0,7)}-01`); setMode('one'); };

@@ -17,6 +17,7 @@ import { makeShareContent, shareText } from '../src/app/swapShare';
 import { completePlansFirst } from '../src/app/swapsView';
 import { SwapOptionDetail, SwapOptionList } from '../src/app/pages/FindSwaps';
 import { LocumCheckPage } from '../src/app/pages/LocumCheck';
+import { locumMonth } from '../src/app/locumMonth';
 import { emptyWorkspace, replaceWorkspace, type Workspace } from '../src/app/store';
 import type { Profile, Rule, ShiftType } from '../src/engine/types';
 
@@ -530,9 +531,18 @@ describe('Locum checker page', () => {
     expect(text).toContain('Fine: lands after a rest, days off after it (bank holiday)');
   });
 
-  it('explains when an in-post blank bank holiday is treated as a free day', async () => {
+  it('does not describe an in-post blank bank holiday as missing rota information', async () => {
     const date = '2026-11-11';
     const text = await renderPage('2026-11-11', snapshot => { snapshot.days.rowan![date] = { status: 'blank' }; }, [date]);
-    expect(text).toContain('No rota information for you on Wed 11 Nov (bank holiday); treated as a bank holiday off.');
+    expect(text).not.toContain('No rota information for you on Wed 11 Nov');
+  });
+
+  it('labels an imported blank bank holiday as Off in the locum month', () => {
+    const date = '2026-11-11';
+    const profile = profileFor(['rowan']);
+    const snapshot = rotaFor(['rowan']);
+    snapshot.days.rowan![date] = { status: 'blank' };
+    const month = locumMonth(profile, snapshot, 'rowan', '2026-11-12', DAY, [date], date, { bankHolidays: [date] } as SwapSettings);
+    expect(month.days.find(item => item?.date === date)).toMatchObject({ label: 'Off', noInfo: false });
   });
 });

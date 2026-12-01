@@ -1,5 +1,6 @@
 /** Presentation and browser exports only. Nothing here changes solver inputs or assignments. */
 import { addDays, dateRange, weekday } from '../engine/calendar';
+import { effectiveDayStatus } from '../engine/bankHolidayOff';
 import type { Assignment, ISODate, Role } from '../engine/types';
 import type { FairerModel } from './fairer';
 import type { SessionsSettings } from './sessions';
@@ -98,14 +99,15 @@ export function makeFairerDisplay(ws: Workspace, settings: SessionsSettings, mod
   const gridDates = first && last ? dateRange(addDays(first, -weekday(first)), addDays(last, 6 - weekday(last))) : [];
   for (const person of doctors) for (const date of gridDates) {
     const key = fairerCellKey(person.id, date), day = ws.swapFinder?.snapshot.days[person.id]?.[date];
+    const status = ws.swapFinder ? effectiveDayStatus(ws.profile, ws.swapFinder.snapshot, ws.swapFinder.settings, person.id, date) : day?.status;
     const base = before.get(key), assigned = after.get(key);
     const changed = !!base && !!assigned && !unchangedFromBaseline(base, assigned, model);
-    const statusLabel = ({ leave: 'Leave', training: 'Training', zero: 'Zero day', night: 'Night', longDay: 'Long day', partShift: 'Part shift', notAvailable: 'Not available', available: 'Available', blank: '', dayJob: '', '': '' } as Record<string, string>)[day?.status ?? ''] ?? '';
+    const statusLabel = ({ leave: 'Leave', training: 'Training', zero: 'Off', night: 'Night', longDay: 'Long day', partShift: 'Part shift', notAvailable: 'Not available', available: 'Available', blank: '', dayJob: '', '': '' } as Record<string, string>)[status ?? ''] ?? '';
     // Matching and codes stay on the MediRota/canonical name; visible cell text uses display names.
     const canonical = (changed && assigned && roles.get(model.placeForRole[assigned.roleId ?? ''] ?? assigned.roleId ?? '')?.name) || day?.activity || (assigned && roles.get(model.placeForRole[assigned.roleId ?? ''] ?? assigned.roleId ?? '')?.name) || statusLabel;
     const activity = (changed && assigned && fairerRoleLabel(assigned.roleId, model, roles)) || fairerActivityLabel(day?.activity, roles.values()) || (assigned && fairerRoleLabel(assigned.roleId, model, roles)) || statusLabel;
     const type = sessionFor(canonical, ws.profile, settings);
-    const code = type?.code || (day?.status === 'leave' ? 'Leave' : day?.status === 'training' ? 'Train' : day?.status === 'zero' ? 'Zero' : day?.status === 'night' || day?.status === 'longDay' ? shiftCode(canonical) : canonical ? placeCode({ id: 'display-only', name: canonical }, []) : '·');
+    const code = type?.code || (status === 'leave' ? 'Leave' : status === 'training' ? 'Train' : status === 'zero' ? 'Off' : status === 'night' || status === 'longDay' ? shiftCode(canonical) : canonical ? placeCode({ id: 'display-only', name: canonical }, []) : '·');
     const assignment = assigned ?? base;
     const place = assignment && model.placeForRole[assignment.roleId ?? ''];
     let consultants: string[] = [];

@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { addDays, formatDate, parseDate } from '../src/engine/calendar';
 import { findSwaps, type RotaSnapshot, type SwapPlan } from '../src/engine/swaps';
+import { isBankHolidayOff } from '../src/engine/bankHolidayOff';
 import type { ISODate } from '../src/engine/types';
 import {
   appendSwapPlans, groupSwapPlans, hoursSuggestionText, peopleCountText, planFilterCounts, planIdentity, planMatchesFilter,
 } from '../src/app/swapsView';
 import {
-  blankSnapshot, off, stage2Profile, stage2Request, stage2Settings, work,
+  applyDefaultLimitRules, blankSnapshot, off, stage2Profile, stage2Request, stage2Settings, work,
 } from './swaps-stage2-helpers';
 
 const STAGE4_MONDAY = '2026-11-02';
@@ -16,6 +17,43 @@ function block(snapshot: RotaSnapshot, staffId: string, start: ISODate, len = 2)
 }
 
 describe('Stage 4 swap behaviour (tester)', () => {
+  it('offers an in-post blank bank holiday as cover but keeps other blank dates unavailable', () => {
+    const ids = ['rowan', 'hart'];
+    const profile = stage2Profile(ids, ['Long cover']);
+    applyDefaultLimitRules(profile);
+    profile.staff.find(person => person.id === 'rowan')!.name = 'Dr Rowan';
+    profile.staff.find(person => person.id === 'hart')!.name = 'Dr Hart';
+    const snapshot = blankSnapshot(ids, 8);
+    const holiday = '2026-11-11';
+    work(snapshot, 'rowan', holiday, 'longDay', 'Long cover');
+    snapshot.days.hart![holiday] = { status: 'blank' };
+    // Dr Hart is on the rota elsewhere that week, so the blank bank holiday is a day off.
+    off(snapshot, 'hart', '2026-11-12');
+    work(snapshot, 'hart', '2026-11-18', 'longDay', 'Long cover');
+    off(snapshot, 'rowan', '2026-11-18');
+    const settings = stage2Settings({ maxChain: 2, bankHolidays: [holiday] });
+    const request = stage2Request('rowan', [holiday], { today: '2026-11-02' });
+    const result = findSwaps(profile, snapshot, settings, request);
+    expect(result.plans.some(plan => plan.chains.some(chain => chain.links.some(link => link.staffId === 'hart')))).toBe(true);
+
+    const normal = '2026-11-12';
+    snapshot.days.hart![normal] = { status: 'blank' };
+    work(snapshot, 'rowan', normal, 'longDay', 'Long cover');
+    const normalResult = findSwaps(profile, snapshot, settings, stage2Request('rowan', [normal], { today: '2026-11-02' }));
+    expect(JSON.stringify(normalResult.ruledOut)).toContain('Not on the rota');
+
+    profile.staff.find(person => person.id === 'hart')!.startDate = '2026-11-12';
+    const beforeStart = findSwaps(profile, snapshot, settings, request);
+    expect(JSON.stringify(beforeStart.ruledOut)).toContain('Not on the rota');
+
+    const unimported = '2026-12-30';
+    settings.bankHolidays.push(unimported);
+    work(snapshot, 'rowan', unimported, 'longDay', 'Long cover');
+    const missing = findSwaps(profile, snapshot, settings, stage2Request('rowan', [unimported], { today: '2026-11-02' }));
+    expect(missing.plans).toEqual([]);
+    expect(isBankHolidayOff(profile, snapshot, settings, 'hart', unimported)).toBe(false);
+  });
+
   it('shows all ten direct returns from one partner before any longer chain', () => {
     const ids = ['requester', 'partner', 'middle', 'returner', 'third'];
     const snapshot = blankSnapshot(ids, 140);

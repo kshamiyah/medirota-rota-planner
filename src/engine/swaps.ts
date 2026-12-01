@@ -2,6 +2,7 @@ import { addDays, dateRange, matchesDay, shiftHours, weekday } from './calendar'
 import { activeRules } from './semantics';
 import { validate, type Violation } from './validate';
 import { combinedSwapStrainLines, combinedSwapStrainScore, swapStrainLines } from './strain';
+import { effectiveDayStatus } from './bankHolidayOff';
 import type { Assignment, ISODate, Profile, RotaProblem, Rule, ShiftType, Weekday } from './types';
 
 export type DayStatus = 'night' | 'longDay' | 'partShift' | 'dayJob' | 'leave' | 'training' | 'zero' | 'available' | 'notAvailable' | 'blank';
@@ -61,17 +62,21 @@ export interface PatternFlag {
 }
 
 /** Detect owner-review suggestions; this never applies a setting to the rota. */
-export function detectPatterns(snapshot: RotaSnapshot): PatternFlag[] {
+export function detectPatterns(snapshot: RotaSnapshot, profile?: Profile, settings?: SwapSettings): PatternFlag[] {
   const weeks = Object.keys(snapshot.importedAt).sort();
   const flags: PatternFlag[] = [];
   if (!weeks.length) return flags;
 
-  for (const [staffId, days] of Object.entries(snapshot.days)) {
-    const inPostWeeks = weeks.filter(start => Array.from({ length: 7 }, (_, i) => days[addDays(start, i)]?.status ?? 'blank').some(status => status !== 'blank'));
+  const statusAt = (staffId: string, date: ISODate) => profile && settings
+    ? effectiveDayStatus(profile, snapshot, settings, staffId, date) ?? 'blank'
+    : snapshot.days[staffId]?.[date]?.status ?? 'blank';
+
+  for (const staffId of Object.keys(snapshot.days)) {
+    const inPostWeeks = weeks.filter(start => Array.from({ length: 7 }, (_, i) => statusAt(staffId, addDays(start, i))).some(status => status !== 'blank'));
     if (inPostWeeks.length < 8) continue;
 
     const offWeekdays = ([0, 1, 2, 3, 4] as Weekday[]).filter(wd => {
-      const zeroWeeks = inPostWeeks.filter(start => days[addDays(start, wd)]?.status === 'zero').length;
+      const zeroWeeks = inPostWeeks.filter(start => statusAt(staffId, addDays(start, wd)) === 'zero').length;
       return zeroWeeks / inPostWeeks.length >= 0.9;
     });
     if (offWeekdays.length) flags.push({ staffId, kind: 'regularDaysOff', weekdays: offWeekdays, weeksInPost: inPostWeeks.length });
@@ -79,7 +84,7 @@ export function detectPatterns(snapshot: RotaSnapshot): PatternFlag[] {
     const oneWeekday = ([0, 1, 2, 3, 4, 5, 6] as Weekday[]).filter(wd => {
       const matchingWeeks = inPostWeeks.filter(start => {
         const workedWeekdays = ([0, 1, 2, 3, 4, 5, 6] as Weekday[]).filter(day => {
-          const status = days[addDays(start, day)]?.status ?? 'blank';
+          const status = statusAt(staffId, addDays(start, day));
           return status !== 'blank';
         });
         return workedWeekdays.length === 1 && workedWeekdays[0] === wd;
@@ -605,11 +610,12 @@ function offReason(staffId: string, unit: SwapUnit, snapshot: RotaSnapshot, sett
     if (request && excludedOnDate(staffId, date, settings, request, profile)) return 'This doctor is excluded.';
     if ((settings.regularDaysOff[staffId] ?? []).includes(weekday(date))) return 'This is a confirmed regular day off.';
     const day = snapshot.days[staffId]?.[date];
-    if (day?.status === 'training' && allowTraining && request && staffId !== request.staffId && unit.kind === 'longDay') continue;
-    if (day?.status === 'zero') {
+    const status = profile ? effectiveDayStatus(profile, snapshot, settings, staffId, date) : day?.status;
+    if (status === 'training' && allowTraining && request && staffId !== request.staffId && unit.kind === 'longDay') continue;
+    if (status === 'zero') {
       continue;
     }
-    return day?.status === 'blank' ? 'A blank day is not off.' : `The doctor is not off (${day?.status ?? 'not imported'}).`;
+    return status === 'blank' ? 'A blank day is not off.' : `The doctor is not off (${status ?? 'not imported'}).`;
   }
   return undefined;
 }
@@ -640,8 +646,8 @@ function plainRuledOutReason(staffId: string, unit: SwapUnit, snapshot: RotaSnap
   for (const date of unit.dates) {
     if ((settings.regularDaysOff[staffId] ?? []).includes(weekday(date))) return { reason: `Confirmed regular day off on ${date}`, group: 'other' };
     const day = snapshot.days[staffId]?.[date];
-    if (!day) return { reason: `Their week isn't imported on ${date}`, group: 'notOnRota' };
-    const status = day.status;
+    const status = profile ? effectiveDayStatus(profile, snapshot, settings, staffId, date) : day?.status;
+    if (!day && status !== 'zero') return { reason: `Their week isn't imported on ${date}`, group: 'notOnRota' };
     if (status === 'zero' || (status === 'training' && staffId !== request.staffId && unit.kind === 'longDay')) continue;
     if (status === 'blank') return { reason: Object.hasOwn(snapshot.importedAt, addDays(date, -weekday(date))) ? `Not on the rota then on ${date}` : `Their week isn't imported on ${date}`, group: 'notOnRota' };
     if (unit.kind === 'nightBlock' && (status === 'dayJob' || status === 'longDay')) continue;

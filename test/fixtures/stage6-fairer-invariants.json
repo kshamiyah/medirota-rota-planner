@@ -6,11 +6,11 @@
   "src/engine/explain.ts": "249288b52affb7bf00377781890c183c6769fc766542d2572a4ebbd964f2e84f",
   "src/engine/semantics.ts": "9c04367792fabc9a21d8ab75714c98fb28c7beb3e56d428285f84823f00e4a1a",
   "src/engine/solve.ts": "baa7d4a2403dd82aeea8a1c2574ab76536a9cd6b11dcf7674b29bb4148f80b1d",
-  "src/engine/swaps.ts": "90ea6be75bec4a8b2ba3f5972bfc5f542b7d961493c4cce6cb2f886693ea1465",
+  "src/engine/swaps.ts": "df03a337bdb65e2eeb912c6cdb409dac14a8ea6bcd0220f1803ec5d2693362c5",
   "src/engine/types.ts": "37066f7ba3283a04f56eb4d96e051bbb3b6e2f26260010a5c4d33a311353e6cb",
   "src/engine/validate.ts": "a3d783b0209dade961ec8123479b40f8eee43bbaeaa65d3c5d84c3588a3e0887",
   "getSummary": "06c2defb69f72ab675544de33acf8155f28b928987239bb25ee5d1aa21df0830",
   "solverRequest": "fa0ffe490388f58f71a6c21ce0f6a7d8bf2de760deb145324dd8bd1ebeb3fa29",
-  "src/engine/strain.ts": "562a79ef47cb1dd499615d3ca2199f6ee19235758cd1fd470c16bcaafcba6ae6",
-  "src/engine/locum.ts": "e28cbbfbe79d36c8636e37ec9c0f19d6982cdc3608f168ee1e72896202b373b7"
+  "src/engine/strain.ts": "8b315ac513d0ffcfc6d4b1727b856fff7ea2dc8e8a17c51ea0ce2a3be49f7ab9",
+  "src/engine/locum.ts": "b02b9295e96b6d5d6808655ca912896130b6761b9ec9ea7bf7399ff32780e2f0"
 }

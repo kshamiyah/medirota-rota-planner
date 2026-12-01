@@ -286,18 +286,18 @@ describe('findSwaps', () => {
     expect(result.plans[1].chains.some(chain => chain.payDifferent)).toBe(true);
   });
 
-  it('does not treat a blank bank holiday as off for a return shift', () => {
+  it('treats an imported blank bank holiday as off for a return shift', () => {
     const ids = ['a', 'b', 'c'];
     const p = profile(ids, ['Long']);
     const s = blankSnapshot(ids);
     work(s, 'a', MONDAY, 'longDay', 'Long');
-    // B has another entry in the same week, but the blank bank holiday has no rota information.
+    // B has another entry in the same imported week.
     work(s, 'b', '2026-11-05', 'training', 'Training');
     work(s, 'b', '2026-11-10', 'longDay', 'Long'); off(s, 'a', '2026-11-10');
-    // C has no entry in the week, so its bank holiday blank cannot cover the clash.
+    // C is blank for the whole week, as if rotated out, so the blank bank holiday is not an off day.
     work(s, 'c', '2026-11-17', 'longDay', 'Long'); off(s, 'a', '2026-11-17');
     const result = findSwaps(p, s, settings({ bankHolidays: [MONDAY] }), request());
-    expect(result.plans.some(plan => plan.chains.some(chain => chain.links[1].staffId === 'b'))).toBe(false);
+    expect(result.plans.some(plan => plan.chains.some(chain => chain.links[1].staffId === 'b'))).toBe(true);
     expect(result.plans.some(plan => plan.chains.some(chain => chain.links[1].staffId === 'c'))).toBe(false);
   });
 

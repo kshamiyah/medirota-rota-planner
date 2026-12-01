@@ -18,7 +18,7 @@ describe('Stage 3 leave check', () => {
       [['2026-12-21'], 'Zero Day', 'Zero day, nothing to do'],
       [['2026-12-22'], 'Float CT', 'Book as leave'],
       [['2026-12-23', '2026-12-24'], 'MAU CT', 'Book as leave'],
-      [['2026-12-25'], '', 'Nothing on the rota'],
+      [['2026-12-25'], 'Bank holiday', 'Zero day, nothing to do'],
       [['2026-12-26', '2026-12-27'], 'Zero Day', 'Zero day, nothing to do'],
     ]);
     expect(check.othersOff).toEqual([

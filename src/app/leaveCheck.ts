@@ -3,6 +3,7 @@ import { leaveMinimumWarningsForSnapshot, type RotaSnapshot, type SwapSettings }
 import type { ISODate, Profile, Staff } from '../engine/types';
 import { sessionComparisonFor, type SessionsSettings } from './sessions';
 import { formatDateLong } from './components/ui';
+import { effectiveDayStatus, isBankHolidayOff } from '../engine/bankHolidayOff';
 import { datesOutsideImports, swapDateSummary } from './swapsView';
 
 export interface LeaveCheckDay { dates: ISODate[]; activity: string; outcome: string }
@@ -52,8 +53,9 @@ export function analyseLeaveCheck(profile: Profile, snapshot: RotaSnapshot, swap
   for (const item of summary.extraShiftsToHandBack) { outcomeByDate.set(item.date, 'Hand back (extra)'); activityByDate.set(item.date, item.label); }
   for (const date of [...new Set(dates)].sort()) {
     const day = staffDays[date];
-    if (!outcomeByDate.has(date)) outcomeByDate.set(date, day?.status === 'zero' ? 'Zero day, nothing to do' : day && day.status !== 'blank' ? 'Nothing to do' : 'Nothing on the rota');
-    activityByDate.set(date, activityByDate.get(date) ?? day?.activity ?? '');
+    const status = effectiveDayStatus(profile, snapshot, swapSettings, staffId, date);
+    if (!outcomeByDate.has(date)) outcomeByDate.set(date, status === 'zero' ? 'Zero day, nothing to do' : day && status !== 'blank' ? 'Nothing to do' : 'Nothing on the rota');
+    activityByDate.set(date, activityByDate.get(date) ?? (isBankHolidayOff(profile, snapshot, swapSettings, staffId, date) ? 'Bank holiday' : day?.activity ?? ''));
   }
   const rows: LeaveCheckDay[] = [];
   for (const date of [...new Set(dates)].sort()) {

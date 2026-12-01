@@ -3,6 +3,7 @@ import { strainDays, type DayStrain } from '../engine/strain';
 import { locumSnapshot } from '../engine/locum';
 import type { RotaSnapshot } from '../engine/swaps';
 import type { SwapSettings } from '../engine/swaps';
+import { effectiveDayStatus } from '../engine/bankHolidayOff';
 import type { ISODate, Profile, ShiftType } from '../engine/types';
 
 export type LocumMonthLabel = 'Night' | 'Long' | 'Day' | 'Train' | 'Leave' | 'Off' | 'No info' | 'Locum' |
@@ -29,18 +30,19 @@ function locumShift(profile: Profile, shift: ShiftType): ShiftType {
   return { ...shift, id, name: 'Locum shift' };
 }
 
-function rotaLabel(snapshot: RotaSnapshot, staffId: string, date: ISODate): { label: LocumMonthLabel; noInfo: boolean } {
-  const day = snapshot.days[staffId]?.[date];
+function rotaLabel(profile: Profile, snapshot: RotaSnapshot, bankHolidays: ISODate[], staffId: string, date: ISODate): { label: LocumMonthLabel; noInfo: boolean } {
   const imported = !!snapshot.importedAt[addDays(date, -weekday(date))];
-  if (!imported || !day || day.status === 'blank') return { label: 'No info', noInfo: true };
-  switch (day.status) {
+  if (!imported) return { label: 'No info', noInfo: true };
+  const status = effectiveDayStatus(profile, snapshot, { bankHolidays }, staffId, date);
+  if (!status || status === 'blank') return { label: 'No info', noInfo: true };
+  if (status === 'zero') return { label: 'Off', noInfo: false };
+  switch (status) {
     case 'night': return { label: 'Night', noInfo: false };
     case 'longDay': return { label: 'Long', noInfo: false };
     case 'partShift':
     case 'dayJob': return { label: 'Day', noInfo: false };
     case 'training': return { label: 'Train', noInfo: false };
     case 'leave': return { label: 'Leave', noInfo: false };
-    case 'zero': return { label: 'Off', noInfo: false };
     default: return { label: 'No info', noInfo: true };
   }
 }
@@ -68,7 +70,7 @@ export function locumMonth(
   const offset = weekday(monthStart);
   const cells: (LocumMonthDay | null)[] = Array.from({ length: offset }, () => null);
   for (let date = monthStart; date <= monthEnd; date = addDays(date, 1)) {
-    const base = rotaLabel(checkedSnapshot, staffId, date);
+    const base = rotaLabel(profile, checkedSnapshot, bankHolidays, staffId, date);
     const beforeDay = before.find(item => item.date === date);
     const afterDay = after.find(item => item.date === date);
     const selected = date === selectedDate;

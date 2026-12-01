@@ -2,6 +2,7 @@ import { addDays, dateRange, matchesWork, shiftInterval, weekday, weekendOf } fr
 import { strainDays, strainSeverity, type AddedShift, type DayStrain, type StrainBand } from './strain';
 import { classifySwapDates, snapshotAssignments, type RotaSnapshot, type SwapSettings, type SwapRequest } from './swaps';
 import { validate } from './validate';
+import { isBankHolidayOff } from './bankHolidayOff';
 import type { Assignment, ISODate, Profile, Rule, ShiftType } from './types';
 
 export interface LocumDay { date: ISODate; before: DayStrain; after: DayStrain; }
@@ -49,7 +50,7 @@ export function locumSnapshot(profile: Profile, snapshot: RotaSnapshot, settings
 }
 function isFree(profile: Profile, snapshot: RotaSnapshot, settings: SwapSettings, staffId: string, date: ISODate, shift: ShiftType): boolean {
   const status = snapshot.days[staffId]?.[date]?.status;
-  const available = isInPost(profile,staffId,date) && isImported(snapshot,date) && (status === 'zero' || (settings.bankHolidays.includes(date) && (!status || status === 'blank')));
+  const available = isInPost(profile,staffId,date) && isImported(snapshot,date) && (status === 'zero' || isBankHolidayOff(profile, snapshot, settings, staffId, date));
   return available && !overlappingShift(profile,snapshot,staffId,date,shift);
 }
 function assignmentFor(profile: Profile, snapshot: RotaSnapshot, staffId: string, date: ISODate, shift: ShiftType): Assignment {

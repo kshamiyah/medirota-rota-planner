@@ -1,6 +1,7 @@
 import { addDays, dateRange, shiftHours, shiftInterval, weekday } from './calendar';
 import type { ISODate, Profile, ShiftType } from './types';
 import type { RotaSnapshot, SnapshotDay } from './swaps';
+import { isBankHolidayOff } from './bankHolidayOff';
 
 const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : n % 10 === 1 ? "st" : n % 10 === 2 ? "nd" : n % 10 === 3 ? "rd" : "th"}`;
 /** Central tuning point for the strain model. */
@@ -123,7 +124,8 @@ function baselineStrain(profile: Profile, snapshot: RotaSnapshot, staffId: strin
     const days = snapshot.days[person.id] ?? {};
     const run = new Map<ISODate, number>();
     const imported = new Set(weeks.flatMap(week => dateRange(week, addDays(week, 6))).filter(date =>
-      (days[date]?.status ?? 'blank') !== 'blank' && (!person.startDate || date >= person.startDate) && (!person.endDate || date <= person.endDate)));
+      ((days[date]?.status ?? 'blank') !== 'blank' || isBankHolidayOff(profile, snapshot, { bankHolidays: [...bankHolidays] }, person.id, date)) &&
+      (!person.startDate || date >= person.startDate) && (!person.endDate || date <= person.endDate)));
     let value = 0;
     for (const date of dateRange(start, end)) {
       const work = dayWorkload(profile, days[date], date, undefined, bankHolidays);

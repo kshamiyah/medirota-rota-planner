@@ -15,7 +15,7 @@ export function SwapSettingsPage({ go }: { go: (page: Page) => void }) {
       <p><button type="button" className="link-button" onClick={() => go('swaps')}>Back to Find swaps</button></p>
       {unmatched.unmatched.length > 0 && <details className="card"><summary>{unmatched.unmatched.length} {unmatched.unmatched.length === 1 ? 'person' : 'people'} in the preset {unmatched.unmatched.length === 1 ? 'isn’t' : 'aren’t'} on this rota</summary><p className="small">{unmatched.unmatched.join(', ')}</p></details>}
       {unmatched.ambiguous.length > 0 && <details className="card"><summary>{unmatched.ambiguous.length} preset {unmatched.ambiguous.length === 1 ? 'name has' : 'names have'} more than one match</summary><p className="small">{unmatched.ambiguous.join(', ')}. These settings have not been applied.</p></details>}
-      <SwapSettingsPanel settings={data.settings} staff={ws.profile.staff} snapshot={data.snapshot} save={(mutate, override) => update(draft => {
+      <SwapSettingsPanel settings={data.settings} staff={ws.profile.staff} snapshot={data.snapshot} profile={ws.profile} save={(mutate, override) => update(draft => {
         if (!draft.swapFinder) return;
         mutate(draft.swapFinder.settings);
         if (override) {

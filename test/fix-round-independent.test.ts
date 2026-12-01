@@ -59,7 +59,7 @@ function planDates(plan: SwapPlan) {
 const unit = (staffId: string, dates: string[], kind: SwapUnit['kind'] = 'longDay'): SwapUnit => ({ kind, staffId, activity: PLACE, dates, dayType: 'weekday', hours: 12.5 });
 
 describe('No-rota days are never used for moves or pay-back', () => {
-  it('never gives a colleague a shift on a blank day, bank holiday or not, and lists them as not on the rota', () => {
+  it('gives an in-post blank bank holiday as cover and keeps normal blanks off the rota', () => {
     for (const bankHoliday of [false, true]) {
       const snapshot = rota();
       const clash = '2026-11-16';
@@ -72,9 +72,9 @@ describe('No-rota days are never used for moves or pay-back', () => {
       const result = findSwaps(profile(), snapshot, settings, ask([clash]));
       for (const plan of allPlans(result)) for (const item of receipts(plan)) {
         const day = snapshot.days[item.staffId]?.[item.date];
-        expect(day && day.status !== 'blank', `${item.staffId} ${item.date}`).toBe(true);
+        expect(day && (day.status !== 'blank' || (bankHoliday && item.date === clash)), `${item.staffId} ${item.date}`).toBe(true);
       }
-      expect(result.ruledOut.find(item => item.staffId === 'ellis')).toMatchObject({ group: 'notOnRota', reason: `Not on the rota then on ${clash}` });
+      if (!bankHoliday) expect(result.ruledOut.find(item => item.staffId === 'ellis')).toMatchObject({ group: 'notOnRota', reason: `Not on the rota then on ${clash}` });
     }
   });
 
